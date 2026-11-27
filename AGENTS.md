@@ -1,0 +1,127 @@
+# axbridge — project contract
+
+## Identity and current status
+
+- axbridge publishes local web applications as authenticated remote web services and MCP tools.
+- Product statement: Make local web apps safely accessible to people and cloud agents without rewriting the apps or migrating their databases.
+- This is an independent project beside axcanvas, not a feature embedded into axcanvas.
+- Current state: project initialization and this contract only. Gateway, connector, authentication, tunnel, CLI and MCP conversion are not implemented or deployed.
+- Proposed npm identity: `@layorixinc/axbridge`, with an `axbridge` executable. Name availability, ownership and publication are not verified.
+- Product-owned UI, public documentation and code guidance use English. Preserve user-authored content in its original language.
+
+## Goals
+
+1. Register a local web application and give it a stable HTTPS address with access control.
+2. Connect through an authenticated outbound tunnel without requiring router port forwarding or inbound firewall changes.
+3. Keep the application's existing server, database and business logic in place.
+4. Support both browser users and cloud agents with distinct authentication flows.
+5. Convert explicitly described HTTP APIs into discoverable MCP tools.
+6. Provide connection status, access revocation, publication shutdown, bounded request diagnostics and audit records.
+7. Use axcanvas as the first real integration while keeping the publishing layer reusable for other web applications.
+
+## Non-goals and limits
+
+- Remote publication does not provide always-on hosting. If the local host or connector stops, its application is unavailable.
+- Publishing does not replicate, back up or migrate an application's database automatically.
+- A gateway login does not automatically provide document-level authorization inside an application.
+- A tunnel does not turn HTTP into MCP. MCP conversion does not automatically authenticate users.
+- Do not infer safe write tools from arbitrary website HTML, browser interactions or undocumented endpoints.
+- MCP tool access does not imply an embedded editing UI. MCP Apps is a separate capability requiring its own design and real-host verification.
+- Do not promise that an external submission automatically resumes an idle or completed Claude/Codex conversation.
+- Do not build new cryptography, password storage, OAuth protocols or a general-purpose internet proxy from scratch.
+
+## Architecture and responsibilities
+
+### Cloud gateway
+
+- Own stable public routing, TLS termination, browser authentication, application access policy and publication lifecycle.
+- Prefer a dedicated hostname per published app over path-prefix rewriting to reduce application compatibility problems.
+- Authenticate connectors independently from browser users and agent clients.
+- Reject unauthorized requests before forwarding them to the local network.
+- Protect every published route, including API calls, images, downloads, event streams and watcher endpoints.
+- Use established OIDC/OAuth implementations. Provider and infrastructure choices require a focused design and compatibility proof before implementation.
+
+### Local connector
+
+- Initiate an authenticated outbound connection and forward only to explicitly registered applications.
+- Keep each upstream host, port and protocol bound to its registration; remote requests must not select arbitrary destinations.
+- Remain a transport component, not a shell executor or arbitrary URL fetch service.
+- Keep app servers on loopback by default. Do not expose their unauthenticated ports directly.
+- Support bounded streaming, cancellation, backpressure, connection loss and clean shutdown.
+- Do not blindly replay writes after reconnecting; preserve the application's idempotency and conflict semantics.
+
+### MCP conversion layer
+
+- Serve standard MCP over Streamable HTTP with authenticated tool discovery and calls.
+- Support OpenAPI descriptions, explicit tool manifests and application-specific adapters where required.
+- Tool definitions need stable names, useful descriptions, input/output schemas, read/write classification and an explicit upstream operation mapping.
+- Treat tool annotations as metadata, never as authorization checks.
+- Enforce authenticated principal, application access and tool permissions on every call.
+- Resolve app-specific document/session permissions through the application or a reviewed adapter. Never trust a model-supplied user ID as identity.
+- Preserve structured results, validation errors, request correlation, concurrency checks and durable idempotency where supported upstream.
+- Separate MCP protocol session identifiers from application document/session identifiers.
+- Do not expose all upstream operations by default merely because they appear in a schema.
+
+### Applications and storage
+
+- Applications remain authoritative for domain data and transactional changes.
+- Gateway access controls answer who may enter an app; application/adaptor controls answer which records that principal may read or modify.
+- Store platform registration, access-policy and credential metadata separately from application databases.
+- Local database storage does not mean data never leaves the host: requests and responses traverse the gateway. Document TLS termination and infrastructure trust boundaries honestly.
+
+## Authentication and security invariants
+
+- Use browser sessions for humans and OAuth or explicitly supported scoped credentials for agents; do not conflate these credentials with connector enrollment credentials.
+- Scope credentials to required apps/actions, support expiry and revocation, and keep secrets out of source, URLs, tool results and routine logs.
+- Fail closed on invalid credentials, unknown routes, missing policy or disconnected connectors.
+- Strip untrusted identity/forwarding headers and rebuild only the headers required by the trusted upstream contract.
+- Preserve Host/Origin validation, CSRF protections and CSP. Do not disable them globally to make proxying or embedding appear to work.
+- Review request smuggling, redirect handling, cookie isolation, WebSocket origin/authentication and cross-app hostname isolation.
+- Treat connector destination registration and schema import as security-sensitive operations. Validate destinations, references and redirects against explicit policy to prevent SSRF.
+- Apply bounded body sizes, concurrency, timeouts and rate limits appropriate to each route; streaming routes require explicit policies.
+- Log useful request IDs, authenticated actors, app/tool identifiers and outcomes without recording tokens or private payloads by default.
+- Disconnecting or unpublishing must stop new requests and terminate active access according to a documented policy. Do not claim that changing a dashboard flag alone revokes existing streams.
+- Never modify firewalls, DNS, credentials, global agent settings, unrelated services or live application data without authorization.
+
+## First integration: axcanvas
+
+- axcanvas is the reference consumer, not a dependency to modify without an explicit integration task.
+- Reuse its existing tool registry rather than duplicating schemas and business logic. The reviewed baseline exposes 18 HTTP tools with schemas, read-only annotations and session requirements; rediscover the actual registry during implementation rather than pinning that count as an invariant.
+- Its HTTP envelope carries requestId, sessionId, tool and arguments. These are not already MCP messages; the adapter must explicitly map protocol calls and application context.
+- Preserve stable node IDs, graph/layout revisions, optimistic conflicts, durable request replay, drafts, Undo/Redo, immutable reviewed feedback and final Submit boundaries.
+- Autosave and intermediate edits must not notify an agent. Submission, notification delivery and successful agent processing remain distinct states.
+- A session ID and actor label are not authentication. Shared access requires reviewed canvas/session authorization, not just knowing a URL.
+- Preserve same-origin UI behavior, static/ELK Worker assets, SSE and long-poll paths.
+- Existing public-origin configuration is an integration hook, not authorization to expose axcanvas directly to the internet.
+
+## Implementation direction
+
+- Prefer TypeScript/Node.js for the gateway, connector and adapter ecosystem unless a measured requirement justifies another runtime.
+- Select maintained protocol, identity and transport components after checking current official documentation and licensing; do not assume a provider has already been chosen.
+- Keep the platform and application adapters independently testable with explicit interfaces.
+- Do not create placeholder services, no-op security checks or fake cloud fallbacks.
+- Any proposed CLI syntax or directory layout must be marked as a proposal until implemented and verified.
+- Start with an owner-only publication policy for the first real integration; do not describe that policy as multi-user document isolation.
+
+## Acceptance criteria
+
+Before claiming the publishing path works:
+
+1. An authorized browser loads the real app through its public HTTPS origin; anonymous and unauthorized users cannot access protected routes.
+2. A registered connector reaches only its configured upstream; a different connector/app cannot claim or access that route.
+3. Real SSE, long-poll, WebSocket where used, static assets, redirects and relevant cookies work without weakening browser security.
+4. Connector loss, cancellation, credential revocation and unpublish produce explicit safe outcomes without duplicate writes.
+5. An MCP client initializes, discovers the intended tools and completes real read/write operations through the adapter.
+6. Invalid inputs, expired credentials, forbidden tools and unauthorized document/session access fail without upstream mutations.
+7. axcanvas retains revision conflicts, replay safety, draft isolation and final reviewed submission behavior through the publishing layer.
+8. Validate Claude web and Codex Cloud on their actual supported surfaces. CLI tests, local HTTP probes and MCP Inspector results are not proof of hosted-client compatibility.
+9. Record exactly which identity provider, transport, platform, environment and failure cases were exercised; state unverified limits.
+
+## Engineering workflow
+
+- Read this contract before editing. Keep product scope, security boundaries and observed implementation status accurate.
+- Before runtime implementation, specify interfaces, credential ownership, failure behavior and the narrow acceptance scenario.
+- Use temporary apps/databases and isolated ports for tests. Never publish an existing private app merely to test connectivity.
+- Add deterministic regression tests for consumer-visible security and recovery failures. Exercise real browser and MCP surfaces when those paths change.
+- Preserve unrelated user changes and keep generated artifacts, credentials, private payloads and runtime state out of source control.
+- Update documentation when behavior changes. Never mark a design, mock or fixture as a deployed service or a verified cloud integration.
