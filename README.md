@@ -2,6 +2,10 @@
 
 Publish local applications through an authenticated gateway and an outbound connector. The complete product is not implemented or deployed. The proposed npm name is not a published-package claim.
 
+## Module architecture proposal
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the source-grounded, plan-model-reviewed module boundaries, state ownership, dependency direction and implementation acceptance slices. Its directory layout is a proposal; no runtime migration or new service is implied.
+
 ## Implemented boundary
 
 `src/bridge-proxy.ts` implements one registered HTTP endpoint using `node:http` and the maintained MIT-licensed `httpxy` 0.5.6 transport. It is a component, not an administrator console, connector enrollment service, identity provider, or arbitrary URL proxy.
