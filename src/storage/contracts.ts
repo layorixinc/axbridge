@@ -1,7 +1,7 @@
 import type { BridgeRepository } from '../bridge/ports';
 import type { ConnectorConfig } from '../config/connector';
 
-/** Platform metadata only. Concrete SQLite and migrations are intentionally not implemented yet. */
+/** Platform metadata only. Host SQLite is implemented; connector persistence remains a port. */
 export interface HostStore {
   readonly bridges: BridgeRepository;
   close(): Promise<void>;

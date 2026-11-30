@@ -5,7 +5,7 @@
 - axbridge publishes local web applications as authenticated remote web services and MCP tools.
 - Product statement: Make local web apps safely accessible to people and cloud agents without rewriting the apps or migrating their databases.
 - This is an independent project beside axcanvas, not a feature embedded into axcanvas.
-- Current state: module contracts, validated host/connector configuration, owner-only policy, a composed loopback HTTP gateway, and fixed-upstream streaming/explicit cancellation are implemented with local regressions. Earlier temporary public frp/MCP tests remain limited evidence; transparent public client-disconnect cancellation and prompt downstream termination are not production guarantees. Concrete identity providers, persistence, enrollment, native supervision, administrator console, executable dispatch and MCP conversion are not implemented or deployed.
+- Current state: module contracts, validated configuration, owner-only policy, composed loopback HTTP gateway, fixed-upstream streaming/explicit cancellation and durable SQLite host bridge metadata are implemented with local tests and isolated multi-process storage verification. Earlier public frp/MCP evidence remains limited; transparent public cancellation is not guaranteed. Concrete identity/credential and connector persistence, enrollment, native supervision, console, executable dispatch and MCP conversion are not implemented or deployed.
 - Proposed npm identity: `@layorixinc/axbridge`, with an `axbridge` executable. Name availability, ownership and publication are not verified.
 - Product-owned UI, public documentation and code guidance use English. Preserve user-authored content in its original language.
 
@@ -120,6 +120,7 @@ Before claiming the publishing path works:
 ## Engineering workflow
 
 - Read this contract before editing. Keep product scope, security boundaries and observed implementation status accurate.
+- Required work sequence: planning -> design -> TDD implementation -> live verification. Specify scope and failure semantics first, write and observe failing tests before runtime implementation, then make them pass. Finally exercise the changed surface with real resources/processes; mocks and type checking alone are not live verification. Record observed limits, then update design evidence.
 - Before runtime implementation, specify interfaces, credential ownership, failure behavior and the narrow acceptance scenario.
 - Use temporary apps/databases and isolated ports for tests. Never publish an existing private app merely to test connectivity.
 - Add deterministic regression tests for consumer-visible security and recovery failures. Exercise real browser and MCP surfaces when those paths change.

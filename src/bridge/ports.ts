@@ -11,8 +11,8 @@ export interface BridgeCatalog {
 
 export interface BridgeRepository extends BridgeCatalog {
   /** Atomically compare revision and assign revision + 1 (create starts at 1).
-   * null means create-only. Reject owner/connector changes on an existing bridge.
-   * A conflict changes nothing and returns the current record.
+   * null means create-only. Matching-revision owner/connector changes reject with TypeError.
+   * A revision conflict changes nothing and returns the current record; database failures reject.
    */
   save(definition: BridgeDefinition, expectedRevision: number | null): Promise<BridgeSaveResult>;
 }

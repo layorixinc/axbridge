@@ -1,6 +1,6 @@
 # axbridge module architecture
 
-Status: module files, TypeScript contracts, validated configuration, owner-only admission policy and a composed loopback HTTP gateway are implemented. Persistence, identity providers, enrollment, native adapters, supervision, console and executable dispatch remain contracts/design, not running services. `README.md` distinguishes local checks from earlier public transport tests. No infrastructure changes are authorized by this document.
+Status: module contracts, validated configuration, owner-only policy, a composed loopback HTTP gateway and durable host bridge metadata are implemented. Identity/credential and connector persistence, enrollment, native adapters, supervision, console and executable dispatch remain contracts/design, not running services. `README.md` distinguishes storage/live checks from earlier public transport proof. No infrastructure changes are authorized by this document.
 
 ## Evidence and reference structures
 
@@ -66,6 +66,7 @@ src/
     contracts.ts                 verified native asset/process/readiness ownership
   storage/
     contracts.ts                 host/connector persistence lifetimes
+    host-store.ts                real version-1 SQLite bridge metadata adapter
   secrets/
     store.ts                     protected-secret store port
   wire/
@@ -75,9 +76,11 @@ src/
 test/
   bridge-proxy.test.ts
   gateway.test.ts
+  host-store.test.ts
   module-contracts.test.ts
 scripts/
   verify-public-tunnel.ts         explicit synthetic public transport check
+  verify-host-store.ts            real isolated multi-process persistence/CAS check
 ```
 
 Contracts are interfaces/types or runtime schemas, not no-op service implementations. Native adapters, persistent stores and identity providers have no permissive defaults. A `ports.ts` contains only bridge-owned external capabilities; serialized wire schemas contain no runtime handles. Do not add a service locator, generic message bus, global interfaces dump or empty future modules.
@@ -127,6 +130,23 @@ Domain definitions contain no HTTP or SQLite implementations. Gateway consumes n
 Current concrete runtime entry is `startHostGateway(configuration, dependencies)`: it validates configuration, binds loopback, and serves registered MCP routes with required injected authority. It is not a native supervisor or the full axbridge launcher. Native frp protocol remains owned by the pinned engine, not these versioned HTTP DTOs.
 
 Local contract verification exercised 17 proxy/schema tests and 7 gateway tests (the gateway subset was rerun after correcting shutdown order), plus TypeScript checking and a strict CLI-parser smoke. Test identity/binding fixtures are not production providers. No Cloudflare/frp rerun was performed for this module-only change; previous public results do not prove a production enrollment or identity integration.
+
+## SQLite HostStore v1 design
+
+Scope: `openHostStore(path)` implements the existing `HostStore`/`BridgeRepository` only. Use a real filesystem database, a single version-1 bridge table, parameterized prepared statements and immediate SQLite transactions. No ORM, token tables, native leases, publication orchestration or automatic application-write retries.
+
+- Create-only uses `expectedRevision: null`; creation assigns revision 1. A missing/stale revision or duplicate creation returns `saved: false` with the committed current snapshot.
+- After a matching revision is established, changing `ownerId` or `connectorId` rejects with `TypeError`. Invalid definitions/revisions also reject with `TypeError`; revision exhaustion rejects with `RangeError`. None changes data. Database errors reject as database failures, never as a CAS conflict.
+- `get` reads the database on each call and returns an independent snapshot. No persisted record or snapshot contains a runtime signal or secret. Close is idempotent; reads/writes after close fail.
+- An application marker and schema version identify this database. Only an empty unversioned SQLite file is initialized. Unrelated nonempty databases, unsupported versions, invalid stored records and corrupted databases fail closed without reset/recreation.
+- Enable WAL only after ownership/version validation, use full commit synchronization, and bound lock acquisition to 5 seconds. Waiting for a SQLite lock is not replaying an application request. The caller supplies an app-owned local directory and filesystem permissions; this adapter does not create global state directories.
+- Unit/contract tests use real temporary databases. Live verification additionally uses separate processes against the same file, including a simultaneous same-revision update and close/reopen checks. This proves persistence/concurrency, not authentication, native tunnel ownership, power-loss recovery or cloud publication.
+
+Observed sequence: planning and this design were recorded first; the new test file then failed to load because the implementation was absent (not a claim that 15 behavioral assertions ran red). After implementation, all 15 real-database contract tests passed. The affected local suite passed 39 tests/125 assertions and type checking passed.
+
+The live verifier started distinct writer processes (PIDs 36388 and 75384), both at revision 1. Exactly one update succeeded and one conflicted; a fresh process read the winning intent at revision 2. Process-exit/reopen also passed and the temporary database was removed. Its first attempt exposed a verifier-only disturbed-stdout bug; reading the remaining stream directly fixed that probe, after which the real scenario passed. No tunnel, private application or production identity provider was involved.
+
+Storage records desired intent only. Saving `unpublished` does not itself terminate active access: a future lifecycle service must also invalidate bindings and finish runtime cleanup before reporting `applied`.
 
 ## Lifecycle and failure sequencing
 

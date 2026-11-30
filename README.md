@@ -4,7 +4,7 @@ Publish local applications through an authenticated gateway and an outbound conn
 
 ## Module structure and contracts
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the current module tree, owned interfaces, failure semantics and remaining implementation gates. Concrete configuration/policy/HTTP composition is distinguished from interface-only identity, persistence, native runtime and console boundaries.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and implementation gates. Host bridge metadata now has a real SQLite adapter; identity/connector persistence, native runtime and console boundaries still require concrete implementations.
 
 ## Implemented boundary
 
@@ -21,6 +21,8 @@ The component:
 - Keeps concurrency and request duration bounded. Oversized known bodies are rejected before forwarding; oversized streaming uploads are terminated when detected. The application remains responsible for transactional side effects.
 
 The gateway authorizes the owner principal, credential use/capability/bridge scope and current binding revision/generation before forwarding. Binding invalidation terminates current exchanges. Loopback port availability is not binding ownership. `src/cli.ts` parses role/config arguments only; it is not a shipping executable dispatcher.
+
+`src/storage/host-store.ts` implements filesystem-only, versioned host bridge metadata with atomic revision checks, immutable ownership, current snapshots and real close/reopen behavior. It refuses unrelated/unsupported/corrupt databases rather than resetting them. It stores no tokens and does not orchestrate publication or terminate active bindings when desired state changes.
 
 No firewall, DNS, Cloudflare account, Windows service or private app configuration is modified by this library.
 
@@ -45,8 +47,9 @@ Environment observed: Windows x64, Bun 1.4.2, frp 0.72.0, cloudflared 2026.6.1, 
 
 | Scenario | Observed result |
 | --- | --- |
-| Local proxy/schema regressions | 17 passed |
-| Composed gateway ownership/lease/shutdown regressions | 7 passed in the corrected gateway subset |
+| Local proxy/schema/gateway/store regressions | 39 passed, 0 failed; 125 assertions |
+| New real-database HostStore contract tests | 15 passed |
+| HostStore live separate-process persistence/CAS | Reopen passed; same revision produced 1 success/1 conflict and durable revision 2 |
 | TypeScript checking | Passed |
 | Public WSS/frp and real MCP negotiation/read/write | Passed, with system CA validation |
 | Explicit public cancellation, including upstream task completion | Passed; final measured control round trip + completion 385 ms |
@@ -56,7 +59,7 @@ Environment observed: Windows x64, Bun 1.4.2, frp 0.72.0, cloudflared 2026.6.1, 
 
 The positive public run selected `public-auth-and-data`, `public-explicit-cancellation` and `disconnect-and-recovery`. Its success does not imply the retained negative scenarios pass.
 
-The newer module-foundation checks are local HTTP tests and do not repeat or broaden the earlier public frp/MCP proof. Identity/store/native implementations and management endpoints are not made real by their contract declarations.
+New module/storage checks do not broaden the earlier public frp/MCP proof. Concrete host metadata storage is implemented; production identity, connector/credential persistence, native supervision and management endpoints remain separate work.
 
 ### Local checks
 
@@ -64,6 +67,7 @@ The newer module-foundation checks are local HTTP tests and do not repeat or bro
 bun install --frozen-lockfile
 bun test test
 bun run typecheck
+bun scripts/verify-host-store.ts
 ```
 
 ### Reproduce public tests
@@ -83,4 +87,4 @@ Omit `--only` to exercise all scenarios, including the known failing transparent
 
 ## Remaining platform design
 
-The intended distribution remains one platform-specific Bun executable supervising native frp/cloudflared processes. This packaging, administrator console, persistent registration/credential authority, tenant ownership enforcement in frps, connector installation/enrollment and actual cross-PC NAT behavior are not implemented or verified here. General web apps still need a separate review of origin isolation, cookies, redirects and assets; the MCP endpoint component is not a substitute for that work.
+The intended distribution remains one platform-specific Bun executable supervising native frp/cloudflared processes. Packaging, administrator console, persistent credential authority, tenant ownership enforcement in frps, connector installation/enrollment and actual cross-PC NAT behavior are not implemented or verified here. Host bridge metadata persistence is implemented, but is not production authentication or publication orchestration. General web apps still need a separate review of origin isolation, cookies, redirects and assets.
