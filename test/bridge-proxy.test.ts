@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { createServer, type Server } from 'node:http';
 import type { Server as BunServer } from 'bun';
-import { createBridgeProxy, type BridgeGrant, type BridgeProxy, type BridgeProxyOptions } from '../src/bridge-proxy';
+import { createBridgeProxy, type BridgeGrant, type BridgeProxy, type BridgeProxyOptions } from '../src/transport/bridge-proxy';
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });

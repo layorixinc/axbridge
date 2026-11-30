@@ -2,13 +2,13 @@
 
 Publish local applications through an authenticated gateway and an outbound connector. The complete product is not implemented or deployed. The proposed npm name is not a published-package claim.
 
-## Module architecture proposal
+## Module structure and contracts
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the source-grounded, plan-model-reviewed module boundaries, state ownership, dependency direction and implementation acceptance slices. Its directory layout is a proposal; no runtime migration or new service is implied.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the current module tree, owned interfaces, failure semantics and remaining implementation gates. Concrete configuration/policy/HTTP composition is distinguished from interface-only identity, persistence, native runtime and console boundaries.
 
 ## Implemented boundary
 
-`src/bridge-proxy.ts` implements one registered HTTP endpoint using `node:http` and the maintained MIT-licensed `httpxy` 0.5.6 transport. It is a component, not an administrator console, connector enrollment service, identity provider, or arbitrary URL proxy.
+`src/transport/bridge-proxy.ts` implements the fixed-upstream streaming endpoint using `node:http` and `httpxy` 0.5.6. `src/app/host.ts` now composes the registry-backed gateway with required identity/binding providers. No production identity provider, console, enrollment service or native process implementation is supplied.
 
 The registration fixes the public origin, endpoint path and literal-loopback upstream URL. The caller must supply a real credential verifier and explicit concurrency, body and total-duration limits. A grant carries an authority-owned `credentialId`, an expiry timestamp and an authority-owned revocation signal. Credential IDs must uniquely identify credentials, not model-provided actor labels.
 
@@ -19,6 +19,8 @@ The component:
 - Uses Node request/response and upstream stream lifecycle events. Normal request-body completion is not treated as cancellation of the response.
 - Closes upstream requests/responses on cancellation, deadlines and authority-owned revocation. Unpublish stops active access as well as admission. Ending a stream does not manufacture a tool success/error or undo a committed write.
 - Keeps concurrency and request duration bounded. Oversized known bodies are rejected before forwarding; oversized streaming uploads are terminated when detected. The application remains responsible for transactional side effects.
+
+The gateway authorizes the owner principal, credential use/capability/bridge scope and current binding revision/generation before forwarding. Binding invalidation terminates current exchanges. Loopback port availability is not binding ownership. `src/cli.ts` parses role/config arguments only; it is not a shipping executable dispatcher.
 
 No firewall, DNS, Cloudflare account, Windows service or private app configuration is modified by this library.
 
@@ -43,7 +45,8 @@ Environment observed: Windows x64, Bun 1.4.2, frp 0.72.0, cloudflared 2026.6.1, 
 
 | Scenario | Observed result |
 | --- | --- |
-| Local lifecycle/security regression tests | 11 passed, 0 failed; 32 assertions |
+| Local proxy/schema regressions | 17 passed |
+| Composed gateway ownership/lease/shutdown regressions | 7 passed in the corrected gateway subset |
 | TypeScript checking | Passed |
 | Public WSS/frp and real MCP negotiation/read/write | Passed, with system CA validation |
 | Explicit public cancellation, including upstream task completion | Passed; final measured control round trip + completion 385 ms |
@@ -53,11 +56,13 @@ Environment observed: Windows x64, Bun 1.4.2, frp 0.72.0, cloudflared 2026.6.1, 
 
 The positive public run selected `public-auth-and-data`, `public-explicit-cancellation` and `disconnect-and-recovery`. Its success does not imply the retained negative scenarios pass.
 
+The newer module-foundation checks are local HTTP tests and do not repeat or broaden the earlier public frp/MCP proof. Identity/store/native implementations and management endpoints are not made real by their contract declarations.
+
 ### Local checks
 
 ```sh
 bun install --frozen-lockfile
-bun test test/bridge-proxy.test.ts
+bun test test
 bun run typecheck
 ```
 

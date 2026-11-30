@@ -7,7 +7,7 @@ import type { Subprocess } from 'bun';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
-import { createBridgeProxy, type BridgeGrant } from '../src/bridge-proxy';
+import { createBridgeProxy, type BridgeGrant } from '../src/transport/bridge-proxy';
 
 // Explicit opt-in: exposes synthetic data only, never an existing app/database.
 if (!process.argv.includes('--allow-public-test')) throw new Error('Pass --allow-public-test to expose temporary fixture endpoints');

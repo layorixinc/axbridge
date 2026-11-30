@@ -1,0 +1,37 @@
+import { evaluateBridgeAccess } from '../bridge/policy';
+import type { BindingLease, BindingRegistry, BridgeCatalog } from '../bridge/ports';
+import type { CredentialVerifier } from '../identity/credentials';
+import type { BridgeProxyOptions } from '../transport/bridge-proxy';
+
+export interface GatewayDependencies {
+  readonly bridges: BridgeCatalog;
+  readonly bindings: BindingRegistry;
+  readonly credentials: CredentialVerifier;
+}
+
+/** Capture one route generation, but recheck authority after async credential verification. */
+export function createBridgeAuthorizer(
+  dependencies: GatewayDependencies,
+  expected: BindingLease,
+): BridgeProxyOptions['authorize'] {
+  return async request => {
+    const authorization = request.headers.authorization;
+    if (!authorization) return null;
+    const credential = await dependencies.credentials.verify({ use: 'agent', authorization });
+    if (!credential) return null;
+    const registration = dependencies.bridges.get(expected.binding.bridgeId);
+    const current = dependencies.bindings.get(expected.binding.bridgeId);
+    if (!registration || !current || current.invalidated !== expected.invalidated
+        || current.upstreamAuthorization !== expected.upstreamAuthorization
+        || current.binding.generation !== expected.binding.generation
+        || current.binding.bridgeRevision !== expected.binding.bridgeRevision
+        || current.binding.forwardPort !== expected.binding.forwardPort
+        || current.binding.upstream !== expected.binding.upstream
+        || evaluateBridgeAccess(registration, current, credential, Date.now()) !== 'allowed') return null;
+    return {
+      credentialId: credential.credentialId,
+      expiresAt: credential.expiresAt,
+      revoked: AbortSignal.any([credential.revoked, current.invalidated]),
+    };
+  };
+}

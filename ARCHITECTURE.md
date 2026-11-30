@@ -1,6 +1,6 @@
 # axbridge module architecture
 
-Status: design proposal, not an implemented directory layout or deployed platform. `README.md` records the existing transport component and the exact successful/failed runtime checks. This design does not add runtime services, select an identity provider, or authorize infrastructure changes.
+Status: module files, TypeScript contracts, validated configuration, owner-only admission policy and a composed loopback HTTP gateway are implemented. Persistence, identity providers, enrollment, native adapters, supervision, console and executable dispatch remain contracts/design, not running services. `README.md` distinguishes local checks from earlier public transport tests. No infrastructure changes are authorized by this document.
 
 ## Evidence and reference structures
 
@@ -33,69 +33,56 @@ Keep active sockets, request correlations, revocation signals, process handles, 
 
 Local SQLite updates and remote sockets are not one transaction. A policy-changing operation must durably record desired state/revision, reject new admission, terminate owned active access, and report pending/failure until its documented runtime barrier is reached. Recovery may reconcile platform-owned desired state; it must not replay application writes.
 
-## Proposed packaging and source layout
+## Current module foundation
 
-Start with **one private Bun/TypeScript package and one release artifact per platform**, not a workspace or separately deployed services. Host and connector are different composition roots in that package. Browser assets and native sidecar binaries have distinct build targets; they do not become independent products merely because their source is separated.
-
-The following is a proposed eventual layout, not a request to create empty directories:
+Use **one private Bun/TypeScript package**, with separate host/connector composition boundaries. Do not turn the module directories into workspace packages or deployable services.
 
 ```text
 src/
-  cli.ts                         argument parsing and role selection only
+  cli.ts                         strict role/config argument parser; no executable dispatch
   app/
-    host.ts                      host composition, startup and shutdown ownership
-    connector.ts                 connector composition and local runtime ownership
-  config/
-    host.ts                      immutable validated host configuration
-    connector.ts                 immutable validated connector configuration
+    host.ts                      concrete loopback gateway start/close
+    connector.ts                 connector application/session contracts
   bridge/
-    model.ts                     bridge/publication/binding identity and state
-    service.ts                   authorized lifecycle operations and reconciliation
-    ports.ts                     repository/binding contracts owned by this domain
+    model.ts                     registration, assignment, route identity
+    ports.ts                     catalog, CAS repository and binding leases/controller
+    policy.ts                    owner-only access and revision/generation checks
+  config/
+    endpoints.ts                 shared role-independent URL policy
+    host.ts                      strict host config and route limits
+    connector.ts                 validated locally approved connector config
   identity/
-    principals.ts                verified principal types, not HTTP headers
-    credentials.ts               verification, scopes, expiry and live revocation
-    enrollment.ts                enrollment authority using reviewed identity components
+    credentials.ts               verified principal/credential and verifier contracts
   gateway/
-    server.ts                    listeners and HTTP dispatch
-    management.ts                browser/control API adaptation
-    public-mcp.ts                bridge-path lookup and existing-MCP forwarding
-    policy.ts                    map verified identity + bridge policy to transport grants
+    policy.ts                    current credential + binding -> transport grant
+    server.ts                    real registry-backed MCP dispatch
   transport/
-    bridge-proxy.ts              existing fixed-upstream streaming component
+    bridge-proxy.ts              single existing streaming/cancellation implementation
   connector/
-    enrollment.ts                enrollment client, not a second credential issuer
-    local-binding.ts             locally approved destination and stored registration
-    agent.ts                     maintain the assigned frpc connection; report status
+    enrollment.ts                enrollment/assignment HTTP client contract
   tunnel/
-    frps.ts                      host-native server/config/status adapter
-    frpc.ts                      connector-native client/config/status adapter
-    admission.ts                 translate frp login/proxy operations into policy checks
-    cloudflared.ts               hosting-PC public ingress adapter only
+    contracts.ts                 verified frp admission and host tunnel boundaries
   runtime/
-    supervisor.ts                bounded restart/readiness/exit and shutdown coordination
-    native-assets.ts             pinned manifest, protected extraction and verification
-    platform.ts                  OS-specific process ownership capability boundary
+    contracts.ts                 verified native asset/process/readiness ownership
   storage/
-    host-store.ts                platform SQLite repositories and migrations
-    connector-store.ts           connector-local metadata persistence
+    contracts.ts                 host/connector persistence lifetimes
   secrets/
-    store.ts                     protected-secret provider boundary
+    store.ts                     protected-secret store port
   wire/
-    control-api.ts               versioned serialized control request/result schemas
-    enrollment.ts                versioned enrollment exchange schemas
+    contracts.ts                 strict version-1 management/enrollment DTO schemas
   ui/
-    index.html                   bundled administrator console
-    app.ts                       API client and UI state; no server imports
+    api.ts                       browser management API contract, not a console
 test/
-  unit/
-  integration/
-scripts/                         release build and explicit public verification tools
+  bridge-proxy.test.ts
+  gateway.test.ts
+  module-contracts.test.ts
+scripts/
+  verify-public-tunnel.ts         explicit synthetic public transport check
 ```
 
-Do not split every file in advance. Implement an owned module only when an end-to-end slice needs it. A `ports.ts` is justified for the bridge's actual external capabilities; it must not become a global interfaces dump. Keep other interfaces next to their owner. Do not introduce a service locator, dynamic plugin registry, general message bus, or a generic `utils`/`common` package.
+Contracts are interfaces/types or runtime schemas, not no-op service implementations. Native adapters, persistent stores and identity providers have no permissive defaults. A `ports.ts` contains only bridge-owned external capabilities; serialized wire schemas contain no runtime handles. Do not add a service locator, generic message bus, global interfaces dump or empty future modules.
 
-`src/bridge-proxy.ts` remains where it is today. When the real gateway first composes it, move that exact implementation to the proposed `transport/bridge-proxy.ts`, migrate every test/script import, and remove the old path. Do not create a second proxy implementation or a re-export compatibility shim. This design-only change does not perform that move.
+The proxy was moved once to `src/transport/bridge-proxy.ts`; every existing test/script caller was migrated and the old path removed without a shim. The actual gateway now composes that implementation.
 
 ## Responsibilities and dependency rules
 
@@ -120,18 +107,26 @@ The user-facing owner console may be published at `axbridge.axsdk.ai` only after
 
 The current shared cloudflared Windows service is not owned by axbridge. A future managed-ingress mode needs an explicitly provisioned application-owned tunnel/credential. Existing external ingress may be observed and used as configured, but axbridge must not terminate, replace or reconfigure unrelated services to satisfy the one-command goal.
 
-## Proposed capability contracts
+## Module contracts
 
-These are ownership/semantic contracts, not implemented TypeScript interfaces:
+| Contract | Meaning and failure behavior |
+| --- | --- |
+| `BridgeCatalog.get` | Current read-only registration snapshot; `null` means unknown. No stale authorization cache |
+| `BridgeRepository.save` | Compare-and-set revision, create starts at 1, owner/connector immutable. Conflict returns `saved: false` and changes nothing; storage failure rejects |
+| `BindingRegistry.get` / `BindingLease` | Only an authenticated, confirmed current binding is returned. Missing/invalidated is unavailable even if a port is listening. Optional upstream credential lives only in the runtime lease |
+| `BindingController` | Reserve a host-selected generation/port; reservation is not readiness. Withdraw invalidates first, resolves only after inactivity, and never recycles a failed withdrawal's port |
+| `CredentialVerifier.verify` | Separate browser/agent/connector inputs. Invalid credentials return `null`; provider failure rejects. Network verification must be bounded. No actor/header/session label becomes identity |
+| `CredentialLease` -> `BridgeGrant` | Gateway rechecks owner, purpose, capability, bridge scope, expiry and current binding after async verification. Combine credential revocation and binding invalidation; never serialize those signals |
+| `ProcessSupervisor` / `NativeAssets` | Resolve verified native artifacts; engine adapter supplies a local readiness probe. Process readiness is not connector/public readiness. Stop resolves only after the owned tree exits |
+| `EnrollmentClient` / `ConnectorApplication` | Host selects the token-bound identity/assignment; connector approves its local URL. Persist a secret reference, not the token/plaintext credential. Saved assignment is not restart readiness |
+| `SecretStore` / stores | Secret lookup returns `null` for unknown references and rejects provider failure. No plaintext fallback. Host platform metadata and connector config remain separate from app databases |
+| `ManagementApi` / wire schemas | Browser-safe DTOs only. Version is exactly 1; unexpected identity/destination/secret fields are rejected. `accepted` is not `applied`; failed receipts require an error. These declarations do not expose management endpoints |
 
-- **Bridge repository (`bridge`)**: transactionally record bridge ownership, desired publication, revision and binding allocation. Reject stale revisions. Return an operation receipt that distinguishes durable acceptance from runtime completion.
-- **Credential authority (`identity`)**: verify an established credential flow and return principal, scopes, expiry and a live revocation lease. Human sessions, agent credentials and connector credentials remain distinct. Gateway grants are a transport projection, not database records.
-- **Tunnel bindings (`bridge` port, `tunnel` adapter)**: provision/observe/withdraw a host-chosen `(bridgeId, connectorId, generation, loopback endpoint)` lease. Never treat an open port or a client-provided proxy name as an authenticated binding. Fail closed if the adapter cannot confirm its owned generation.
-- **Process supervisor (`runtime`)**: start an explicitly selected verified executable, report ready/failed/exited, and terminate the owned process tree. Distinguish process spawn, local listener readiness, authenticated connector binding and externally tested availability.
-- **Connector control (`wire` + host/connector adapters)**: exchange versioned enrollment/status messages tied to an authenticated connector and assigned bridge. The connector approves and persists its own local destination; a server request cannot replace that destination.
-- **HTTP facade (`gateway`)**: call application services using verified principals and validated inputs; project typed status/errors to HTTP. The browser cannot issue SQL, modify native config files or submit raw executable arguments.
+Domain definitions contain no HTTP or SQLite implementations. Gateway consumes narrow read ports and identity verification; storage/tunnel implementations depend on their owners' contracts, not vice versa. Only composition roots select concrete providers.
 
-Wire contracts carry an explicit supported version/capability envelope. Reject unsupported versions before publication. Never serialize an internal domain object or `AbortSignal` directly. frp's wire protocol belongs to the pinned native engine; these schemas do not replace it.
+Current concrete runtime entry is `startHostGateway(configuration, dependencies)`: it validates configuration, binds loopback, and serves registered MCP routes with required injected authority. It is not a native supervisor or the full axbridge launcher. Native frp protocol remains owned by the pinned engine, not these versioned HTTP DTOs.
+
+Local contract verification exercised 17 proxy/schema tests and 7 gateway tests (the gateway subset was rerun after correcting shutdown order), plus TypeScript checking and a strict CLI-parser smoke. Test identity/binding fixtures are not production providers. No Cloudflare/frp rerun was performed for this module-only change; previous public results do not prove a production enrollment or identity integration.
 
 ## Lifecycle and failure sequencing
 
@@ -168,12 +163,12 @@ Adopted from the review:
 Adjusted rather than adopted blindly:
 
 - The model recommended excluding administration from public ingress. The product explicitly needs a public authenticated console, so only private privileged/engine administration is excluded; the reviewed browser management facade may be published after authentication.
-- Atomic migration of the existing proxy is accepted, but this design commit does not move working runtime code or create empty modules. The migration belongs to the first real composition slice.
+- Atomic migration of the existing proxy was accepted. The module foundation now performs that single move and migrates all callers; the earlier design-only commit did not.
 - A suggested generic `domain/control/data/adapters` layering is expressed here as narrower owned modules (`bridge`, `identity`, `gateway`, `transport`, `tunnel`). Do not keep both naming schemes or add mirrored abstractions.
 
 ## Dependency-ordered implementation slices
 
-All commands, paths and interfaces in these slices remain proposals until their implementations are exercised.
+The foundation now includes configuration, contracts and HTTP composition. Executable role dispatch and concrete authority/native/storage adapters still depend on the slices below; their behavior is not implied by an interface declaration.
 
 | Slice | Deliverable and dependency | Acceptance proof before advancing |
 | --- | --- | --- |

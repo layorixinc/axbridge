@@ -6,13 +6,13 @@
       "name": "@layorixinc/axbridge",
       "dependencies": {
         "httpxy": "0.5.6",
+        "zod": "4.6.7",
       },
       "devDependencies": {
         "@modelcontextprotocol/client": "2.4.0",
         "@modelcontextprotocol/server": "2.4.0",
         "@types/bun": "1.4.5",
         "typescript": "7.0.2",
-        "zod": "4.6.7",
       },
     },
   },

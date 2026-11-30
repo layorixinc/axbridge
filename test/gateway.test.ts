@@ -1,0 +1,139 @@
+import { afterEach, expect, test } from 'bun:test';
+import { startHostGateway } from '../src/app/host';
+import type { BridgeRegistration } from '../src/bridge/model';
+import type { BindingLease } from '../src/bridge/ports';
+import type { CredentialLease, PresentedCredential } from '../src/identity/credentials';
+
+const cleanup: Array<() => Promise<void>> = [];
+afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
+
+async function fixture() {
+  const credentialRevoked = new AbortController(), bindingRevoked = new AbortController();
+  const streamCancelled = Promise.withResolvers<void>();
+  const state = { contacts: 0, mutations: 0, stream: false };
+  const origin = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
+    state.contacts++;
+    if (request.headers.get('authorization') !== 'Bearer upstream-private') return new Response(null, { status: 401 });
+    if (request.method === 'POST') { state.mutations++; return new Response(null, { status: 204 }); }
+    if (state.stream) return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('data: private\n\n')); },
+      cancel() { streamCancelled.resolve(); },
+    }), { headers: { 'content-type': 'text/event-stream' } });
+    return Response.json({ documentId: 'owner-document', revision: 3 });
+  } });
+  cleanup.push(async () => { await origin.stop(true); });
+  let registration: BridgeRegistration | null = { id: 'alpha', ownerId: 'owner', connectorId: 'connector', desiredState: 'published', revision: 1 };
+  let binding: BindingLease | null = {
+    binding: { bridgeId: 'alpha', connectorId: 'connector', bridgeRevision: 1, generation: 1, forwardPort: origin.port!, upstream: `http://127.0.0.1:${origin.port}/mcp` },
+    invalidated: bindingRevoked.signal, upstreamAuthorization: 'Bearer upstream-private',
+  };
+  const owner: CredentialLease = {
+    credentialId: 'owner-credential', principal: { id: 'owner' }, use: 'agent', capabilities: ['bridge:access'],
+    bridgeIds: ['alpha'], expiresAt: Date.now() + 60_000, revoked: credentialRevoked.signal,
+  };
+  const credentials = new Map<string, CredentialLease>([['Bearer owner', owner]]);
+  let verification: ((presented: PresentedCredential) => Promise<CredentialLease | null>) | undefined;
+  const host = await startHostGateway({
+    role: 'host', publicOrigin: 'https://gateway.test', listen: { hostname: '127.0.0.1', port: 0 },
+    stateDirectory: '.', limits: { maxConcurrent: 4, maxBodyBytes: 4096, maxDurationMs: 5000 },
+  }, {
+    bridges: { get: id => id === 'alpha' ? registration : null },
+    bindings: { get: id => id === 'alpha' ? binding : null },
+    credentials: { verify: async presented => verification ? verification(presented)
+      : presented.use === 'agent' ? credentials.get(presented.authorization) ?? null : null },
+  });
+  cleanup.push(() => host.close());
+  const url = `http://127.0.0.1:${host.address.port}/b/alpha/mcp`;
+  return {
+    state, host, url, owner, credentials, credentialRevoked, bindingRevoked, streamCancelled,
+    get registration() { return registration; }, set registration(value) { registration = value; },
+    get binding() { return binding; }, set binding(value) { binding = value; },
+    set verification(value: ((presented: PresentedCredential) => Promise<CredentialLease | null>) | undefined) { verification = value; },
+  };
+}
+
+const headers = { host: 'gateway.test', authorization: 'Bearer owner' };
+
+test('composed host forwards an owner request with a separate upstream credential', async () => {
+  const f = await fixture();
+  expect(await (await fetch(f.url, { headers })).json()).toEqual({ documentId: 'owner-document', revision: 3 });
+  expect((await fetch(f.url, { method: 'POST', headers })).status).toBe(204);
+  expect(f.state.mutations).toBe(1);
+});
+
+test('a different principal cannot mutate the owner bridge even with a forged actor header', async () => {
+  const f = await fixture();
+  f.credentials.set('Bearer stranger', { ...f.owner, credentialId: 'stranger', principal: { id: 'stranger' } });
+  const response = await fetch(f.url, { method: 'POST', headers: { ...headers, authorization: 'Bearer stranger', 'x-user-id': 'owner' } });
+  expect(response.status).toBe(401);
+  expect(f.state.contacts).toBe(0);
+  expect(f.state.mutations).toBe(0);
+});
+
+test('wrong credential use, bridge scope, expiry and revocation fail without upstream access', async () => {
+  const f = await fixture();
+  const wrong: CredentialLease[] = [
+    { ...f.owner, use: 'connector' },
+    { ...f.owner, bridgeIds: ['other'] },
+    { ...f.owner, capabilities: ['bridge:manage'] },
+    { ...f.owner, expiresAt: 1 },
+    { ...f.owner, revoked: AbortSignal.abort() },
+  ];
+  for (const credential of wrong) {
+    f.credentials.set('Bearer invalid', credential);
+    expect((await fetch(f.url, { method: 'POST', headers: { ...headers, authorization: 'Bearer invalid' } })).status).toBe(401);
+  }
+  expect(f.state.contacts).toBe(0);
+});
+
+test('unconfirmed, mismatched and stale native bindings cannot select a live loopback service', async () => {
+  const f = await fixture();
+  const ready = f.binding!;
+  const candidates: Array<BindingLease | null> = [null,
+    { ...ready, binding: { ...ready.binding, connectorId: 'someone-else' } },
+    { ...ready, binding: { ...ready.binding, bridgeRevision: 2 } },
+    { ...ready, binding: { ...ready.binding, generation: 0 } },
+    { ...ready, binding: { ...ready.binding, forwardPort: ready.binding.forwardPort + 1 } },
+  ];
+  for (const candidate of candidates) {
+    f.binding = candidate;
+    const response = await fetch(f.url, { method: 'POST', headers });
+    expect(response.ok).toBe(false);
+  }
+  expect(f.state.contacts).toBe(0);
+});
+
+test('generation replacement during credential verification cannot authorize the old route', async () => {
+  const f = await fixture();
+  const entered = Promise.withResolvers<void>(), verified = Promise.withResolvers<CredentialLease>();
+  f.verification = async () => { entered.resolve(); return verified.promise; };
+  const pending = fetch(f.url, { method: 'POST', headers });
+  await entered.promise;
+  f.binding = { ...f.binding!, binding: { ...f.binding!.binding, generation: 2 } };
+  verified.resolve(f.owner);
+  expect((await pending).status).toBe(401);
+  expect(f.state.mutations).toBe(0);
+  f.verification = undefined;
+  expect((await fetch(f.url, { method: 'POST', headers })).status).toBe(204);
+  expect(f.state.mutations).toBe(1);
+});
+
+test('unpublish invalidates an active stream and denies subsequent requests', async () => {
+  const f = await fixture();
+  f.state.stream = true;
+  const response = await fetch(f.url, { headers });
+  const reader = response.body!.getReader();
+  await reader.read();
+  f.registration = { ...f.registration!, desiredState: 'unpublished', revision: 2 };
+  f.bindingRevoked.abort();
+  await f.streamCancelled.promise;
+  expect((await reader.read()).done).toBe(true);
+  expect((await fetch(f.url, { headers })).status).toBe(410);
+});
+
+test('credential verifier failure is unavailable, never an anonymous fallback', async () => {
+  const f = await fixture();
+  f.verification = async () => { throw new Error('issuer unavailable'); };
+  expect((await fetch(f.url, { method: 'POST', headers })).status).toBe(503);
+  expect(f.state.contacts).toBe(0);
+});
