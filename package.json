@@ -1,0 +1,20 @@
+{
+  "name": "@layorixinc/axbridge",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test test/bridge-proxy.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "httpxy": "0.5.6"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "@types/bun": "1.4.5",
+    "typescript": "7.0.2",
+    "zod": "4.6.7"
+  }
+}

@@ -5,7 +5,7 @@
 - axbridge publishes local web applications as authenticated remote web services and MCP tools.
 - Product statement: Make local web apps safely accessible to people and cloud agents without rewriting the apps or migrating their databases.
 - This is an independent project beside axcanvas, not a feature embedded into axcanvas.
-- Current state: project initialization and this contract only. Gateway, connector, authentication, tunnel, CLI and MCP conversion are not implemented or deployed.
+- Current state: a fixed-upstream HTTP transport component and credential-scoped explicit cancellation control are implemented with local regression coverage and temporary public frp/MCP fixture verification. Transparent client-disconnect cancellation and prompt downstream termination through Cloudflare remain unverified/failed scenarios, not production guarantees. The complete gateway, connector enrollment, administrator console, authentication integration, tunnel supervision, CLI and MCP conversion platform are not implemented or deployed.
 - Proposed npm identity: `@layorixinc/axbridge`, with an `axbridge` executable. Name availability, ownership and publication are not verified.
 - Product-owned UI, public documentation and code guidance use English. Preserve user-authored content in its original language.
 

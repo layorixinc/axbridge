@@ -1,0 +1,77 @@
+# axbridge
+
+Publish local applications through an authenticated gateway and an outbound connector. The complete product is not implemented or deployed. The proposed npm name is not a published-package claim.
+
+## Implemented boundary
+
+`src/bridge-proxy.ts` implements one registered HTTP endpoint using `node:http` and the maintained MIT-licensed `httpxy` 0.5.6 transport. It is a component, not an administrator console, connector enrollment service, identity provider, or arbitrary URL proxy.
+
+The registration fixes the public origin, endpoint path and literal-loopback upstream URL. The caller must supply a real credential verifier and explicit concurrency, body and total-duration limits. A grant carries an authority-owned `credentialId`, an expiry timestamp and an authority-owned revocation signal. Credential IDs must uniquely identify credentials, not model-provided actor labels.
+
+The component:
+
+- Fails closed on unknown hosts/paths, invalid Origin, failed authorization, expiry, revocation and unpublish.
+- Does not forward caller identity/forwarding headers or the gateway bearer token. An upstream credential is a separate explicit registration option. MCP headers, body, status and streaming responses are preserved.
+- Uses Node request/response and upstream stream lifecycle events. Normal request-body completion is not treated as cancellation of the response.
+- Closes upstream requests/responses on cancellation, deadlines and authority-owned revocation. Unpublish stops active access as well as admission. Ending a stream does not manufacture a tool success/error or undo a committed write.
+- Keeps concurrency and request duration bounded. Oversized known bodies are rejected before forwarding; oversized streaming uploads are terminated when detected. The application remains responsible for transactional side effects.
+
+No firewall, DNS, Cloudflare account, Windows service or private app configuration is modified by this library.
+
+## Cancellation decision
+
+**Transport disconnect alone is not a reliable end-to-end cancellation contract through the tested Cloudflare HTTP path.**
+
+Local regression tests pass, but public tests showed that an ordinary MCP client's abort did not reach the gateway/upstream in time. Credential expiry, revocation and unpublish did stop upstream work; the SDK consumer could nevertheless wait for its own timeout after the incomplete stream. Finishing HTTP framing instead of resetting the socket did not resolve that downstream behavior. These are retained failing scenarios, not suppressed failures.
+
+The supported explicit control path is:
+
+1. An active MCP request has an opaque `X-Axbridge-Request-Id`. A client may provide a UUID, or read the generated value from the response header.
+2. A controlled client sends `POST <registered-endpoint>/cancel` with that ID in the header and the same credential. It separately aborts its own local SDK call.
+3. The gateway authorizes the control request and matches **credential ID + request ID**, then closes the selected upstream exchange. Other credentials cannot cancel it. A control slot remains available even when normal request admission is full.
+4. `202` means the cancellation was accepted for an active exchange, not that application processing or a database rollback has completed. The upstream application must cooperate with transport cancellation. `404` means no matching active request; it is not proof that an earlier write never happened. A cancellation sent before request registration is not a guaranteed early-cancel mechanism.
+
+This endpoint is an axbridge control API, **not an MCP-standard endpoint**. Generic MCP clients do not automatically call it. The SDK fixture demonstrates the opt-in behavior; a shipping client integration, OAuth flows and hosted-client compatibility are not implemented. Every ordinary request must still have a bounded deadline. Do not advertise transparent immediate cancellation for unmodified Claude/Codex or arbitrary clients.
+
+## Verification
+
+Environment observed: Windows x64, Bun 1.4.2, frp 0.72.0, cloudflared 2026.6.1, official MCP server/client SDK 2.4.0. Only synthetic tools and temporary SQLite databases were used. Both client and server processes ran on this PC; requests traversed the real public Cloudflare HTTPS and WSS hostnames.
+
+| Scenario | Observed result |
+| --- | --- |
+| Local lifecycle/security regression tests | 11 passed, 0 failed; 32 assertions |
+| TypeScript checking | Passed |
+| Public WSS/frp and real MCP negotiation/read/write | Passed, with system CA validation |
+| Explicit public cancellation, including upstream task completion | Passed; final measured control round trip + completion 385 ms |
+| Public disconnect after write and reconnection | Passed; no automatic duplicate write |
+| Ordinary public MCP abort without the control API | Failed to stop upstream promptly |
+| Prompt SDK result completion after managed expiry/revocation/unpublish | Failed latency requirement; upstream work stopped |
+
+The positive public run selected `public-auth-and-data`, `public-explicit-cancellation` and `disconnect-and-recovery`. Its success does not imply the retained negative scenarios pass.
+
+### Local checks
+
+```sh
+bun install --frozen-lockfile
+bun test test/bridge-proxy.test.ts
+bun run typecheck
+```
+
+### Reproduce public tests
+
+Use a separately verified frp 0.72.0 binary directory. The fixture requires explicit opt-in and these preconfigured routes on an already-running Cloudflare Tunnel:
+
+- `axbridge.axsdk.ai` -> `http://127.0.0.1:18080`
+- `connect-axbridge.axsdk.ai` -> `http://127.0.0.1:17000`
+
+Ports 17000, 18080, 39172 and 39173 must be free. Never point these fixture routes at a private application to run a test. The script creates random credentials and a random bridge path, starts frps/frpc, and removes its temporary configuration/database and processes on exit. It does not install or start cloudflared or change DNS.
+
+```sh
+bun scripts/verify-public-tunnel.ts --allow-public-test --frp-dir /verified/frp-directory --only public-auth-and-data,public-explicit-cancellation,disconnect-and-recovery
+```
+
+Omit `--only` to exercise all scenarios, including the known failing transparent-cancellation and downstream-termination checks. That full run is expected to exit unsuccessfully until those requirements are resolved. `--legacy` selects the SDK's legacy handshake; a legacy stateless-fixture cancellation probe also failed, so no legacy cancellation guarantee is claimed.
+
+## Remaining platform design
+
+The intended distribution remains one platform-specific Bun executable supervising native frp/cloudflared processes. This packaging, administrator console, persistent registration/credential authority, tenant ownership enforcement in frps, connector installation/enrollment and actual cross-PC NAT behavior are not implemented or verified here. General web apps still need a separate review of origin isolation, cookies, redirects and assets; the MCP endpoint component is not a substitute for that work.
