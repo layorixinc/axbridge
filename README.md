@@ -4,7 +4,7 @@ Publish local applications through an authenticated gateway and an outbound conn
 
 ## Module structure and contracts
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and implementation gates. Host bridge metadata now has a real SQLite adapter; identity/connector persistence, native runtime and console boundaries still require concrete implementations.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and implementation gates. Host bridge metadata has a real SQLite adapter; scoped frp admission has a private HTTP hook and native compatibility proof. Production identity/connector persistence, native runtime and console boundaries still require concrete implementations.
 
 ## Implemented boundary
 
@@ -23,6 +23,8 @@ The component:
 The gateway authorizes the owner principal, credential use/capability/bridge scope and current binding revision/generation before forwarding. Binding invalidation terminates current exchanges. Loopback port availability is not binding ownership. `src/cli.ts` parses role/config arguments only; it is not a shipping executable dispatcher.
 
 `src/storage/host-store.ts` implements filesystem-only, versioned host bridge metadata with atomic revision checks, immutable ownership, current snapshots and real close/reopen behavior. It refuses unrelated/unsupported/corrupt databases rather than resetting them. It stores no tokens and does not orchestrate publication or terminate active bindings when desired state changes.
+
+`src/tunnel/admission.ts` checks credential-pinned host reservations against current owner, connector, revision, generation and port. `src/tunnel/frp-hook.ts` implements a bounded loopback-only frp 0.72.0 callback listener with server-owned session namespaces/epochs and credential checks on Login, Ping and NewWorkConn. It requires an injected real verifier and native OIDC validation; it neither issues credentials nor confirms bindings. Client metadata is not identity.
 
 No firewall, DNS, Cloudflare account, Windows service or private app configuration is modified by this library.
 
@@ -47,9 +49,11 @@ Environment observed: Windows x64, Bun 1.4.2, frp 0.72.0, cloudflared 2026.6.1, 
 
 | Scenario | Observed result |
 | --- | --- |
-| Local proxy/schema/gateway/store regressions | 39 passed, 0 failed; 125 assertions |
+| Local proxy/schema/gateway/store/admission regressions | 52 passed, 0 failed; 179 assertions |
 | New real-database HostStore contract tests | 15 passed |
 | HostStore live separate-process persistence/CAS | Reopen passed; same revision produced 1 success/1 conflict and durable revision 2 |
+| New admission policy/private HTTP hook regressions | 13 passed |
+| Actual local frps/frpc OIDC/WS admission | Two owner bindings; invalid JWT, scope/port/type/group spoofing, work-token substitution, stale generation, expiry, revocation and hook outage rejected |
 | TypeScript checking | Passed |
 | Public WSS/frp and real MCP negotiation/read/write | Passed, with system CA validation |
 | Explicit public cancellation, including upstream task completion | Passed; final measured control round trip + completion 385 ms |
@@ -59,7 +63,7 @@ Environment observed: Windows x64, Bun 1.4.2, frp 0.72.0, cloudflared 2026.6.1, 
 
 The positive public run selected `public-auth-and-data`, `public-explicit-cancellation` and `disconnect-and-recovery`. Its success does not imply the retained negative scenarios pass.
 
-New module/storage checks do not broaden the earlier public frp/MCP proof. Concrete host metadata storage is implemented; production identity, connector/credential persistence, native supervision and management endpoints remain separate work.
+New storage/admission checks do not broaden the earlier public frp/MCP proof. Native admission used two synthetic signed identities and local discovery/JWKS, not a production provider or a second physical PC. All seven native stages passed across the initial run and a corrected targeted rerun. The first work-token substitution probe incorrectly treated an already A-authenticated pooled channel as a newly B-authenticated channel: frp maps `poolCount=0` to 1. The corrected probe consumes any valid prefill, observes rejection of a new work connection and checks that subsequent access cannot reach the upstream.
 
 ### Local checks
 
@@ -69,6 +73,16 @@ bun test test
 bun run typecheck
 bun scripts/verify-host-store.ts
 ```
+
+### Reproduce local native admission
+
+Use separately verified frp 0.72.0 binaries. The fixture allocates isolated loopback ports, starts a temporary signing/discovery fixture and actual frps/frpc processes, then removes its credentials/configs and stops its processes. It does not use Cloudflare, alter DNS/firewalls/services or publish a private application.
+
+```sh
+bun scripts/verify-frp-admission.ts --frp-dir /verified/frp-directory
+```
+
+Optional `--only` accepts comma-separated stages: `invalid-credentials`, `scope-denials`, `session-token-substitution`, `generation-reconnect`, `expiry`, `revocation`, `hook-outage`. Existing raw flows depend on native heartbeat/control cleanup; a hook rejection alone is not instantaneous active revocation. Gateway invalidation and lifecycle completion remain separate integration requirements.
 
 ### Reproduce public tests
 
@@ -87,4 +101,4 @@ Omit `--only` to exercise all scenarios, including the known failing transparent
 
 ## Remaining platform design
 
-The intended distribution remains one platform-specific Bun executable supervising native frp/cloudflared processes. Packaging, administrator console, persistent credential authority, tenant ownership enforcement in frps, connector installation/enrollment and actual cross-PC NAT behavior are not implemented or verified here. Host bridge metadata persistence is implemented, but is not production authentication or publication orchestration. General web apps still need a separate review of origin isolation, cookies, redirects and assets.
+The intended distribution remains one platform-specific Bun executable supervising native frp/cloudflared processes. Packaging, administrator console, persistent credential authority, connector installation/enrollment and actual cross-PC NAT behavior are not implemented or verified here. Scoped frps admission now has a concrete adapter and isolated native proof; production provider integration, confirmed binding activation and lifecycle orchestration remain unimplemented. Host metadata persistence is not production authentication. General web apps still need a separate review of origin isolation, cookies, redirects and assets.

@@ -1,6 +1,6 @@
 # axbridge module architecture
 
-Status: module contracts, validated configuration, owner-only policy, a composed loopback HTTP gateway and durable host bridge metadata are implemented. Identity/credential and connector persistence, enrollment, native adapters, supervision, console and executable dispatch remain contracts/design, not running services. `README.md` distinguishes storage/live checks from earlier public transport proof. No infrastructure changes are authorized by this document.
+Status: module contracts, validated configuration, owner-only policy, a composed loopback HTTP gateway, durable host bridge metadata and a private scoped frp admission adapter are implemented. Production identity/credential and connector persistence, enrollment, confirmed native binding activation, supervision, console and executable dispatch remain contracts/design, not running services. `README.md` distinguishes local storage/admission checks from earlier public transport proof. No infrastructure changes are authorized by this document.
 
 ## Evidence and reference structures
 
@@ -205,3 +205,25 @@ Do not advance a security-dependent slice by installing a no-op verifier, accept
 OpenAPI/manifest-to-MCP conversion and application-specific adapters should be added as separate owned modules only when explicitly implemented. The axcanvas adapter must rediscover and reuse its actual registry and reviewed authorization semantics. It must preserve conflicts, durable replay, drafts and final reviewed Submit; HTTP pass-through alone does not implement that integration.
 
 Split into independently versioned packages only when a second real consumer or independent release/API lifecycle requires it. Until then, enforce import direction within this package and keep browser-safe wire schemas separate from server-only modules.
+
+## Scoped frp admission compatibility design
+
+Target is pinned frp 0.72.0, with native OIDC signature/issuer/audience/expiry checks retained and an independent private HTTP admission hook. The live fixture uses maintained `jose` signing/verification and loopback discovery/JWKS documents; it is not a production OAuth/identity provider. No shared native token is used as tenant isolation.
+
+The source calls `Login` before native auth and only later confirms a control. An allowed hook response is therefore permission, not readiness. Native post-login OIDC checks track subjects globally; the hook must additionally compare each Ping/NewWorkConn credential to its own authenticated session. See [login ordering](https://github.com/fatedier/frp/blob/v0.72.0/server/service.go) and [OIDC verifier](https://github.com/fatedier/frp/blob/v0.72.0/pkg/auth/oidc.go).
+
+- Host-owned reservations bind a credential ID to an exact assignment. Admission rechecks current registration owner, connector, published policy revision, credential purpose/capability/bridge scope, reservation generation and TCP port. A reservation is not a confirmed `BindingLease`.
+- Verify Login's token using the required `CredentialVerifier`. Replace untrusted `user` and unknown `run_id` with a server-owned namespace. Reuse an existing server-issued run ID only for the same verified credential; reject attempts to claim another credential's live run ID.
+- Stamp a fresh per-login epoch into server-controlled Login metadata. Later hooks must match run ID, namespace and epoch, so delayed CloseProxy/other callbacks cannot affect the replacement control. This is native-context correlation, not a new authentication protocol.
+- Permit only canonical host-derived TCP proxy names, exact ports and decimal assignment metadata. Reject shared proxy groups and unapproved types. NewUserConn checks current permission again; Ping/NewWorkConn must carry the same verified credential. Login never changes `privilege_key` or disables native validation.
+- Bound pending callbacks and sessions. Failed/unavailable verification and stale/expired/revoked leases deny admission. Callback timeout must not allow a late async verifier result to install a session.
+- Bind the hook to loopback, reject browser Origin and non-JSON/non-POST callbacks, cap bodies and never publish hook/admin listeners. Local privileged processes are outside this private callback boundary; it is not a public authenticated management API.
+- Require all six native operations: Login, NewProxy, NewUserConn, Ping, NewWorkConn and CloseProxy, plus native HeartBeats/NewWorkConns authentication scopes. Revocation/expiry deny new admission immediately at a hook; existing raw tunnel flows depend on native heartbeat/control cleanup and the gateway's separate invalidation barrier. Do not promise atomic or instantaneous active termination from a plugin decision alone.
+
+Observed TDD sequence: the new test file first failed to load because the implementation was absent; this is not a claim that all behavioral assertions ran red. After implementation, 13 policy/real HTTP callback regressions passed. The affected suite passed 52 tests/179 assertions and TypeScript checking passed.
+
+Actual frps/frpc 0.72.0 processes used two scoped signed JWT identities, loopback discovery/JWKS and synthetic apps. Both owner bindings forwarded correctly. Invalid signature/expired credentials, scope/port/type/group spoofing, stale generation/reconnect, expiry/revocation and hook outage were rejected. Cross-session work-token substitution passed in a targeted rerun after correcting the probe: native config maps `poolCount=0` to 1, so the probe must consume any already A-authenticated prefill before asserting that newly B-authenticated work connections cannot serve A. See [client defaults](https://github.com/fatedier/frp/blob/v0.72.0/pkg/config/v1/client.go) and [work-pool refill](https://github.com/fatedier/frp/blob/v0.72.0/server/control.go).
+
+Session replacement, run-ID takeover, delayed old-epoch callbacks, bounds and late verifier completion were exercised through real local HTTP hook tests; not every such case was driven through the native binary. No production provider, public WSS/OIDC composition or second physical PC was verified in this slice. Raw-flow termination relies on native cleanup/heartbeat plus the separate gateway invalidation barrier. The hook is not a native supervisor, port allocator, confirmed binding registry or enrollment service. Existing Cloudflare services and private apps were untouched; temporary native processes, credentials and configurations were cleaned up.
+
+
