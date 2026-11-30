@@ -4,7 +4,7 @@ Publish local applications through an authenticated gateway and an outbound conn
 
 ## Module structure and contracts
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and implementation gates. Host bridge metadata has a real SQLite adapter; scoped frp admission has a private HTTP hook and native compatibility proof. Production identity/connector persistence, native runtime and console boundaries still require concrete implementations.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and implementation gates. Host bridge metadata has a real SQLite adapter; scoped frp admission has a private HTTP hook and native compatibility proof; Windows secrets have a native Credential Manager adapter. Production identity/connector persistence, native process supervision and console still require concrete implementations.
 
 ## Implemented boundary
 
@@ -25,6 +25,8 @@ The gateway authorizes the owner principal, credential use/capability/bridge sco
 `src/storage/host-store.ts` implements filesystem-only, versioned host bridge metadata with atomic revision checks, immutable ownership, current snapshots and real close/reopen behavior. It refuses unrelated/unsupported/corrupt databases rather than resetting them. It stores no tokens and does not orchestrate publication or terminate active bindings when desired state changes.
 
 `src/tunnel/admission.ts` checks credential-pinned host reservations against current owner, connector, revision, generation and port. `src/tunnel/frp-hook.ts` implements a bounded loopback-only frp 0.72.0 callback listener with server-owned session namespaces/epochs and credential checks on Login, Ping and NewWorkConn. It requires an injected real verifier and native OIDC validation; it neither issues credentials nor confirms bindings. Client metadata is not identity.
+
+`src/secrets/windows-store.ts` implements `SecretStore` with `@napi-rs/keyring` 2.1.2 asynchronous Windows Credential Manager calls. Namespaces must belong to axbridge; invalid references/values fail before native access. Missing entries return null; native errors propagate. No enumeration, plaintext fallback or new cryptography. Credentials belong to the current Windows user, not an isolated process identity; same-user malicious code is outside this protection. No Linux/macOS adapter or compiled-executable native-addon proof is claimed.
 
 No firewall, DNS, Cloudflare account, Windows service or private app configuration is modified by this library.
 
@@ -49,11 +51,13 @@ Environment observed: Windows x64, Bun 1.4.2, frp 0.72.0, cloudflared 2026.6.1, 
 
 | Scenario | Observed result |
 | --- | --- |
-| Local proxy/schema/gateway/store/admission regressions | 52 passed, 0 failed; 179 assertions |
+| Local proxy/schema/gateway/store/admission/secret regressions | 54 passed, 0 failed; 199 assertions |
 | New real-database HostStore contract tests | 15 passed |
 | HostStore live separate-process persistence/CAS | Reopen passed; same revision produced 1 success/1 conflict and durable revision 2 |
 | New admission policy/private HTTP hook regressions | 13 passed |
 | Actual local frps/frpc OIDC/WS admission | Two owner bindings; invalid JWT, scope/port/type/group spoofing, work-token substitution, stale generation, expiry, revocation and hook outage rejected |
+| Windows Credential Manager | 2 native regression scenarios; three separate processes wrote/read/deleted an isolated synthetic secret |
+| Maintained OAuth components | Bun client + Node issuer: discovery, JWT verification, opaque token introspection/revocation and invalid credential/resource/audience/signature rejection passed |
 | TypeScript checking | Passed |
 | Public WSS/frp and real MCP negotiation/read/write | Passed, with system CA validation |
 | Explicit public cancellation, including upstream task completion | Passed; final measured control round trip + completion 385 ms |
@@ -73,6 +77,20 @@ bun test test
 bun run typecheck
 bun scripts/verify-host-store.ts
 ```
+
+### Reproduce identity/secret compatibility
+
+On Windows, with Bun and supported Node.js installed:
+
+```sh
+bun scripts/verify-identity-compatibility.ts
+```
+
+Observed: Bun 1.4.2, Node 24.16.0, `openid-client` 6.9.1, `oidc-provider` 9.15.1, `jose` 6.2.19 and `@napi-rs/keyring` 2.1.2. Dependencies are MIT-licensed; native redistribution must also retain bundled third-party notices. The development issuer binds random loopback only, uses temporary in-memory state, and exits with the parent pipe. Synthetic secrets travel through stdin, not arguments/environment/logs; temporary Credential Manager entries are removed. No existing credentials are enumerated or read.
+
+Important observed limits: oidc-provider warns that Bun is unsupported, so the fixture runs it under Node rather than hiding that warning. Its structured JWT access tokens cannot be introspected or revoked at the issuer endpoints (`unsupported_token_type`); both outcomes are explicitly checked and reported. The agent candidate therefore exercises opaque access tokens for issuer-managed revocation; the connector candidate exercises a resource-bound JWT. Connector JWT revocation still requires durable platform credential checks/invalidation, not signature validation alone. The issuer's development in-memory adapter warning is expected and must not be used in production.
+
+These are component choices/compatibility evidence, not a selected cloud vendor or running authentication service. Browser authorization-code/PKCE callbacks, durable CredentialVerifier/revocation integration, actual provider-to-frp composition, hosted clients and standalone native-addon packaging remain unverified. No runtime gateway authentication is bypassed to run this probe.
 
 ### Reproduce local native admission
 

@@ -1,0 +1,37 @@
+import { expect, test } from 'bun:test';
+import { createWindowsSecretStore } from '../src/secrets/windows-store';
+
+const windows = test.skipIf(process.platform !== 'win32');
+windows('native secrets persist across handles, isolate namespaces, replace and delete', async () => {
+  const namespace = `axbridge.test.${crypto.randomUUID()}`;
+  const first = createWindowsSecretStore(namespace), second = createWindowsSecretStore(namespace);
+  const isolated = createWindowsSecretStore(`${namespace}.other`), reference = crypto.randomUUID();
+  const original = `한글-${crypto.randomUUID()}`, replacement = crypto.randomUUID();
+  try {
+    expect(await first.get(reference)).toBeNull();
+    await first.set(reference, original);
+    expect(await second.get(reference)).toBe(original);
+    expect(await isolated.get(reference)).toBeNull();
+    await second.set(reference, replacement);
+    expect(await first.get(reference)).toBe(replacement);
+    await first.delete(reference);
+    expect(await second.get(reference)).toBeNull();
+    await first.delete(reference);
+  } finally { await first.delete(reference); }
+});
+
+windows('invalid references and values cannot overwrite a native credential', async () => {
+  const store = createWindowsSecretStore(`axbridge.test.${crypto.randomUUID()}`), reference = crypto.randomUUID();
+  const original = crypto.randomUUID();
+  try {
+    await store.set(reference, original);
+    for (const bad of ['', 'a\0b', 'x'.repeat(257)]) {
+      await expect(store.get(bad)).rejects.toBeInstanceOf(TypeError);
+      await expect(store.set(bad, 'synthetic')).rejects.toBeInstanceOf(TypeError);
+      await expect(store.delete(bad)).rejects.toBeInstanceOf(TypeError);
+    }
+    for (const bad of ['', 'a\0b', 'x'.repeat(2561), '密'.repeat(854)]) await expect(store.set(reference, bad)).rejects.toBeInstanceOf(TypeError);
+    expect(await store.get(reference)).toBe(original);
+    expect(() => createWindowsSecretStore('unrelated-service')).toThrow(TypeError);
+  } finally { await store.delete(reference); }
+});
