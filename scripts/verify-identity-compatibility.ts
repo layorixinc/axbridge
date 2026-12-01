@@ -1,6 +1,6 @@
 import * as client from 'openid-client';
 import { createRemoteJWKSet, errors, jwtVerify } from 'jose';
-import { createWindowsSecretStore } from '../src/secrets/windows-store';
+import { createNativeSecretStore } from '../src/secrets/native-store';
 
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 async function reject(action: () => Promise<unknown>, matches: (error: unknown) => boolean, label: string) {
@@ -12,16 +12,15 @@ if (process.argv[2] === '--secret-worker') {
   const [mode, namespace, reference] = process.argv.slice(3);
   assert(mode && namespace && reference, 'Missing worker arguments');
   const input = await new Response(Bun.stdin.stream()).json() as { value: string };
-  const store = createWindowsSecretStore(namespace);
+  const store = createNativeSecretStore(namespace);
   if (mode === 'write') await store.set(reference, input.value);
   else if (mode === 'read') assert(await store.get(reference) === input.value, 'Secret did not survive writer exit');
   else if (mode === 'delete') { await store.delete(reference); assert(await store.get(reference) === null, 'Secret deletion failed'); }
   else throw new Error('Unknown worker mode');
   console.log(JSON.stringify({ passed: true, pid: process.pid }));
 } else {
-  assert(process.platform === 'win32', 'This compatibility scenario requires Windows');
   const namespace = `axbridge.compat.${crypto.randomUUID()}`, reference = crypto.randomUUID();
-  const store = createWindowsSecretStore(namespace), value = crypto.randomUUID();
+  const store = createNativeSecretStore(namespace), value = crypto.randomUUID();
   const pids: number[] = [];
   try {
     for (const mode of ['write', 'read', 'delete']) {
@@ -39,8 +38,12 @@ if (process.argv[2] === '--secret-worker') {
       } finally { clearTimeout(timer); }
     }
     assert(new Set(pids).size === 3 && await store.get(reference) === null, 'Secret worker isolation/cleanup failed');
-    console.log(JSON.stringify({ test: 'windows-native-secret-cross-process', passed: true, workerPids: pids }));
+    console.log(JSON.stringify({ test: 'native-secret-cross-process', platform: process.platform, passed: true, workerPids: pids }));
   } finally { await store.delete(reference); }
+  if (process.argv.includes('--secrets-only')) {
+    console.log(JSON.stringify({ test: 'cleanup', temporarySecretsRemoved: true }));
+    process.exit(0);
+  }
 
   const identities = [
     { id: 'connector-fixture', secret: crypto.randomUUID(), resource: 'https://connector.axbridge.invalid', scope: 'connector:connect' },
