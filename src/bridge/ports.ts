@@ -34,6 +34,8 @@ export interface BindingRegistry {
 export interface BindingController extends BindingRegistry {
   /** Reserve a bounded host-owned port and a fresh generation; does not imply readiness. */
   provision(registration: BridgeRegistration, credential: CredentialLease): Promise<BindingAssignment>;
+  /** Abort active access synchronously and return the exact old assignment, including quarantined entries. */
+  invalidate(bridgeId: string): BindingAssignment | null;
   /** Invalidate admission immediately; resolve only after the native binding is inactive.
    * On failure keep the lease invalid and do not recycle its port.
    */

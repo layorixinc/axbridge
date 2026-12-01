@@ -1,10 +1,12 @@
 import type { BridgeRepository } from '../bridge/ports';
 import type { ConnectorConfig } from '../config/connector';
 import type { ConnectorCredential } from '../wire/contracts';
+import type { PublicationRepository } from '../bridge/publications';
 
 /** Host metadata is SQLite; connector configuration/credentials share one encrypted vault entry. */
 export interface HostStore {
   readonly bridges: BridgeRepository;
+  readonly publications: PublicationRepository;
   close(): Promise<void>;
 }
 

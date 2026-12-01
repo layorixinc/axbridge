@@ -4,7 +4,7 @@ Publish local applications through an authenticated gateway and an outbound conn
 
 ## Module structure and contracts
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. Durable metadata, vault, JWT policy/revocation, frp admission, protected connector enrollment/renewal and an owned native binding runtime are implemented components. Production issuer account setup, browser login, public runtime composition and console remain integration work.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. Durable metadata, vault, JWT authority, enrollment/renewal, owned native bindings and owner-authorized bridge creation/publication commands are implemented components. Production issuer setup, browser login, public runtime composition and console remain integration work.
 
 ### Internal encrypted vault
 
@@ -43,6 +43,26 @@ The reviewed issuer profile requires protected registration, management tokens, 
 
 TTL is 1–600 seconds and clipped to creator/token expiry; the delegated connector grant lasts at most 24 hours from creation and renewal does not extend it. The low-level client port uses `{version:1, token}` internally; `enrollConnector` accepts `enrollmentToken` and handles that mapping. Never place either credential in URLs or command arguments.
 
+### Owner-authorized bridge publication
+
+`src/bridge/service.ts` connects verified owner credentials, durable commands and native binding withdrawal. `src/gateway/management.ts` is a separate loopback-only bearer facade, not browser login or automatically published ingress. The verifier must grant agent use, `bridge:manage`, the specific bridge ID and the correct owner. Creation uses the verified principal and a server-generated immutable connector ID; no caller-supplied owner, connector or local destination is accepted. A newly created bridge starts unpublished.
+
+| Endpoint | Input/result |
+| --- | --- |
+| `POST /bridges` | `{version:1, requestId:UUID, bridgeId}`; applied creation receipt |
+| `GET /bridges/:bridgeId` | Current revision, desired state and independently checked connection state |
+| `POST /bridges/:bridgeId/publication` | `{version:1, requestId:UUID, bridgeId, expectedRevision, desiredState}`; durable operation receipt |
+| `GET /operations/:operationId` | Same-owner, bridge-scoped accepted/applied/failed receipt |
+
+Every new publication command advances the revision, including explicit same-state reassertions. Stale revisions conflict without mutation. Exact owner/requestId replay returns the existing operation; changed content with that ID conflicts. Command acceptance and policy changes share one immediate SQLite transaction. The 10,000-record journal refuses new commands at capacity rather than discarding replay protection.
+
+After commit, binding invalidation aborts current gateway access synchronously before acceptance is acknowledged. Native cleanup then changes the receipt to applied or failed; failed cleanup retains the safe desired policy and quarantines the native port. Applied publication policy is not ready: the connector still needs a current authenticated binding/probe. A transport failure after submission is not evidence of rollback; query/replay the same requestId, not a new command.
+
+One service worker claims a process-held SQLite sidecar lock. Restart marks interrupted accepted operations failed without reverting desired policy, inventing readiness or replaying app writes. Service, gateway and native bindings belong in the same host composition; the lock is not distributed revocation. Close the facade, await service work, then close native/storage resources. The browser-safe `ManagementApi` remains a port for a future CSRF-protected browser facade, not an implementation of browser authentication.
+
+Verification: `bun test test/publication.test.ts` and the enhanced `scripts/verify-native-lifecycle.ts --frp-dir ...`. The Windows live proof uses real signed credentials, management HTTP, durable stores, gateway, frps/frpc and a temporary app. It covers create/publish, denied cross-owner/stale commands, waiting versus ready, active-stream shutdown before acknowledgement, native cleanup, receipt replay and independent-worker interruption followed by database/gateway/native restart. Production accounts, public HTTPS and other PCs were not exercised.
+
+
 ## Implemented boundary
 
 `src/transport/bridge-proxy.ts` implements fixed-upstream streaming with node:http/httpxy 0.5.6. `src/app/host.ts` composes it with required identity/binding providers. Enrollment and native control remain separate private components until final application composition; no production account, console or Cloudflare configuration is silently supplied.
@@ -59,7 +79,7 @@ The component:
 
 The gateway authorizes the owner principal, credential use/capability/bridge scope and current binding revision/generation before forwarding. Binding invalidation terminates current exchanges. Loopback port availability is not binding ownership. `src/cli.ts` parses role/config arguments only; it is not a shipping executable dispatcher.
 
-`src/storage/host-store.ts` implements filesystem-only, versioned host bridge metadata with atomic revision checks, immutable ownership, current snapshots and real close/reopen behavior. It refuses unrelated/unsupported/corrupt databases rather than resetting them. It stores no tokens and does not orchestrate publication or terminate active bindings when desired state changes.
+`src/storage/host-store.ts` implements filesystem-only host metadata with atomic revision checks, immutable ownership and close/reopen behavior. Schema v2 adds the publication command journal in the same database and migrates v1 without replacing bridge records. It refuses unrelated/unsupported/corrupt databases. Low-level `bridges.save` alone does not terminate active bindings: live management must use the publication service.
 
 `src/tunnel/admission.ts` checks credential-pinned host reservations against current owner, connector, revision, generation and port. `src/tunnel/frp-hook.ts` implements a bounded loopback-only frp 0.72.0 callback listener with server-owned session namespaces/epochs and credential checks on Login, Ping and NewWorkConn. It requires an injected real verifier and native OIDC validation; it neither issues credentials nor confirms bindings. Client metadata is not identity.
 

@@ -45,6 +45,12 @@ export function createBindings(options: {
     reservations: { get(id) { const e = entries.get(id); return e && valid(e) ? { assignment: e.assignment, credentialId: e.credential.credentialId, invalidated: e.invalid.signal } : null; } },
     get(id) { const e = entries.get(id); return e && valid(e) ? e.lease : null; },
     ticket(a, id) { const e = entryFor(a); return e && e.credential.credentialId === id && valid(e) ? { assignment: e.assignment, secret: e.secret } : null; },
+    invalidate(id) {
+      const e = entries.get(id);
+      if (!e) return null;
+      revoke(e);
+      return e.assignment;
+    },
     async provision(registration, credential) {
       if (ended || allocating) throw new Error('Binding slot unavailable');
       allocating = true;

@@ -13,7 +13,7 @@ const connector = {
 };
 
 test('a publication command cannot supply identity, a destination or an unsupported wire version', () => {
-  const command = { version: 1, bridgeId: 'alpha', expectedRevision: 1, desiredState: 'published' };
+  const command = { version: 1, requestId: crypto.randomUUID(), bridgeId: 'alpha', expectedRevision: 1, desiredState: 'published' };
   for (const input of [
     { ...command, ownerId: 'victim' },
     { ...command, upstream: 'http://169.254.169.254/' },

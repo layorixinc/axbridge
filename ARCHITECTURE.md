@@ -1,6 +1,6 @@
 # axbridge module architecture
 
-Status: owner-only gateway/streaming, durable metadata, encrypted vault, JWT authority, scoped frp admission, protected connector enrollment/renewal and owned native bindings are implemented components. Enrollment returns registered; native status plus an authenticated end-to-end relay probe establishes ready. Windows local lifecycle proof passed. Production identity-account setup, browser login, public control composition, console and executable dispatch remain integration work, not a deployed product. No infrastructure changes are authorized by this document.
+Status: owner-only gateway/streaming, durable metadata, encrypted vault, JWT authority, scoped frp admission, connector enrollment/renewal, owned native bindings and owner publication commands are implemented components. Enrollment/published intent do not imply ready; native status plus an authenticated relay probe does. Windows local management/native/restart proof passed. Production identity setup, browser login, public control composition, console and executable dispatch remain integration work, not a deployed product. No infrastructure changes are authorized by this document.
 
 ## Evidence and reference structures
 
@@ -41,13 +41,13 @@ One private Bun/TypeScript package; separate host/connector composition boundari
 src/
   cli.ts                         role/config parser, no executable dispatch
   app/                           gateway composition; connector session contract
-  bridge/                        registration, owner policy, revisions and binding ports
+  bridge/                        registration/policy/ports, publication service and journal contract
   config/                        role config and URL policy
   identity/
     credentials.ts               lease/verifier port
     records.ts                   immutable policy and issuer-qualified principals
     authority.ts                 pinned issuer evidence + current policy/revocation
-  gateway/                       registry-backed dispatch and lease adaptation
+  gateway/                       registry-backed dispatch, lease adaptation and private owner facade
   transport/bridge-proxy.ts       fixed-upstream streaming/cancellation
   connector/
     enrollment.ts                implemented HTTP client port, no fake assignment endpoint
@@ -57,10 +57,11 @@ src/
     enrollment-server.ts         bounded bearer-only loopback HTTP API
     client.ts                    local consent, enrollment and renewal
   tunnel/                        native frp admission policy/private HTTP hooks
-  runtime/contracts.ts           native asset/process/readiness ownership ports
+  runtime/                       verified release cache, process supervision and Windows Job Objects
   storage/
     contracts.ts                 persistence lifetimes
-    host-store.ts                SQLite bridge metadata
+    host-store.ts                SQLite v2 bridge metadata and atomic command migration
+    publications.ts              same-transaction receipts, worker lock and interrupted outcomes
     credential-store.ts          version-2 credentials + enrollment catalog
     enrollments.ts               same-transaction registration state machine
     connector-store.ts           config/credential as one encrypted CAS entry
@@ -72,6 +73,7 @@ scripts/
   verify-enrollment.ts            actual issuer, concurrent processes, vault/restart/renewal
   verify-credential-authority.ts  gateway and independent revocation/restart
   verify-frp-admission.ts         native OIDC/admission compatibility
+  verify-native-lifecycle.ts      owner HTTP commands, real frp/gateway and interrupted-worker restart
   verify-vault.ts                 process/crash/ACL/independent age checks
   verify-identity-compatibility.ts maintained token-format compatibility
   verify-public-tunnel.ts         explicit synthetic public transport proof
@@ -111,13 +113,14 @@ The current shared cloudflared Windows service is not owned by axbridge. A futur
 | `BridgeCatalog.get` | Current read-only registration snapshot; `null` means unknown. No stale authorization cache |
 | `BridgeRepository.save` | Compare-and-set revision, create starts at 1, owner/connector immutable. Conflict returns `saved: false` and changes nothing; storage failure rejects |
 | `BindingRegistry.get` / `BindingLease` | Only an authenticated, confirmed current binding is returned. Missing/invalidated is unavailable even if a port is listening. Optional upstream credential lives only in the runtime lease |
-| `BindingController` | Reserve a host-selected generation/port; reservation is not readiness. Withdraw invalidates first, resolves only after inactivity, and never recycles a failed withdrawal's port |
+| `BindingController` | Reserve a host-selected generation/port; reservation is not readiness. Synchronous invalidate aborts access and returns the captured assignment. Withdraw resolves only after inactivity and never recycles a failed withdrawal's port |
 | `CredentialVerifier.verify` | Separate browser/agent/connector inputs. Invalid credentials return `null`; provider failure rejects. Network verification must be bounded. No actor/header/session label becomes identity |
 | `CredentialLease` -> `BridgeGrant` | Gateway rechecks owner, purpose, capability, bridge scope, expiry and current binding after async verification. Combine credential revocation and binding invalidation; never serialize those signals |
 | `ProcessSupervisor` / `NativeAssets` | Resolve verified native artifacts; engine adapter supplies a local readiness probe. Process readiness is not connector/public readiness. Stop resolves only after the owned tree exits |
 | `EnrollmentClient` / `ConnectorApplication` | Host selects the token-bound identity/assignment; connector approves its local URL. Persist a secret reference, not the token/plaintext credential. Saved assignment is not restart readiness |
 | `SecretStore` / stores | Secret lookup returns `null` for unknown references and rejects provider failure. No plaintext fallback. Host platform metadata and connector config remain separate from app databases |
 | `ManagementApi` / wire schemas | Browser-safe DTOs only. Version is exactly 1; unexpected identity/destination/secret fields are rejected. `accepted` is not `applied`; failed receipts require an error. These declarations do not expose management endpoints |
+| `PublicationRepository` / service | Atomic policy+receipt commit; owner/request replay; synchronous access invalidation before acknowledgement; persisted native completion/failure. The private bearer facade does not implement browser login |
 
 Domain definitions contain no HTTP or SQLite implementations. Gateway consumes narrow read ports and identity verification; storage/tunnel implementations depend on their owners' contracts, not vice versa. Only composition roots select concrete providers.
 
@@ -341,4 +344,24 @@ Reproduce with `bun scripts/verify-native-lifecycle.ts --frp-dir /absolute/path/
 
 New control endpoints are private bearer-only HTTP components, not automatically public routes. They reject browser Origin/cookies and bind credential/owner/bridge/revision/generation/port; HTTPS deployment composition and actual second-PC/hosted-client compatibility remain unverified. POSIX normal process-group shutdown is implemented but forced-parent cleanup is not established. Native logs are discarded, not retained unboundedly. Native credential/config files are owner-only and removed on orderly shutdown; forced crashes can leave protected runtime artifacts. Windows Job Object cleanup proves process termination, not guaranteed artifact deletion or power-loss durability. Existing Cloudflare services, DNS, firewall and private applications were untouched.
 
+
+## Publication command integration contract
+
+Owner bearer management is a separate loopback facade, not browser login or automatic public ingress. Version-1 creation accepts only requestId and bridgeId; the verified manage-scoped principal owns the new bridge, the host generates its immutable connector slot, and initial desired state is unpublished. Existing scoped credentials must explicitly permit that bridge ID; this does not bootstrap a production owner account.
+
+Each new publication request requires a UUID requestId and exact expectedRevision. One immediate SQLite transaction records the command receipt and bridge revision/state together. A requestId is scoped to its owner: exact replay returns the same operation, changed content conflicts. Every new accepted publication command increments revision, including an explicit same-state reassertion. Stale revisions and cross-owner calls do not mutate anything. The schema migrates host metadata v1 to v2 without replacing bridges. The bounded command journal fails at capacity instead of evicting replay protection.
+
+After commit, the service synchronously invalidates the current binding and active gateway grants before acknowledging acceptance. It then withdraws that exact captured generation; completion becomes applied only after native inactivity, otherwise failed with a sanitized code and the port remains quarantined. Applied publication policy never means connector-ready. Request cancellation after commit cannot cancel or repeat the accepted transition. A process-held SQLite sidecar lock permits one lifecycle worker per host store; a restarted worker marks interrupted accepted receipts failed rather than claiming completion or replaying application writes. Desired state survives, live readiness does not.
+
+Acceptance: red-first deterministic regressions for ownership, stale/replayed/concurrent commands, atomic rollback, invalidation-before-ack, cleanup failure and migration/restart; then real HTTP management, durable stores, gateway and frps/frpc with isolated synthetic apps. Existing Cloudflare/DNS/firewall/private applications stay unchanged.
+
+### Observed publication verification
+
+The new suite first failed on missing service imports; that red run did not exercise every behavioral assertion. Publication regressions subsequently passed (8 cases, 36 assertions), covering ownership, concurrent CAS/replay, invalidation-before-ack, quarantined cleanup failure, atomic insertion rollback, interrupted receipts, worker exclusion, HTTP guards and v1 migration. The focused storage/schema/binding/publication run had 31 passes before the added migration case. Two TypeScript-only fixture errors (header-map inference, readonly capability tuple) were corrected; final type checking passed. No second full-suite result is claimed.
+
+The enhanced native verifier exercised real bearer owner HTTP, signed JWT verification, durable stores, encrypted connector records, gateway, frps/frpc 0.72.0 and a synthetic loopback app on Windows/Bun 1.4.2. Owner creation chose the connector slot and unpublished initial policy. Publish applied while connection remained waiting; only the real probe changed the view to ready. Cross-owner and stale requests were denied without revision mutation. Unpublish invalidated the active lease before the HTTP acknowledgement, closed the real SSE stream, denied further writes and became applied after native cleanup. Exact request replay retained its operation ID/revision; the app write count remained one.
+
+After closing the original service/gateway/native/store, an independent Bun worker committed an accepted policy command then exited without completing it. A reopened database and reconstructed gateway/native/service preserved desired publication and creation receipts, marked the interrupted operation failed, returned that same failed receipt on replay and denied app access before reconnect. Generation recovery, connector loss and credential expiry also passed. Temporary processes/state and downloaded proof engines were removed.
+
+Use the publication service for live changes; low-level repository saves are not an active-stream revocation API. Accepted operations continue independently of the submitting HTTP response. Failed/interrupted receipts do not roll back committed desired state, and applied receipts never establish public availability. The single-worker lock coordinates this host composition, not separate distributed gateway processes. Journal capacity is bounded without eviction of idempotency records. Public HTTPS/account setup, browser/CSRF UI, second-PC/hosted clients, packaging and previously recorded POSIX/crash-artifact limits remain unverified.
 

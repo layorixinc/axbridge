@@ -2,9 +2,10 @@ import { Database } from 'bun:sqlite';
 import { isBridgeId, type BridgeDefinition, type BridgeRegistration } from '../bridge/model';
 import type { BridgeSaveResult } from '../bridge/ports';
 import type { HostStore } from './contracts';
+import { createPublicationRepository, createPublicationTable } from './publications';
 
 const APPLICATION_ID = 0x41584252; // AXBR; refuse unrelated SQLite files.
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const columns = 'id, owner_id AS ownerId, connector_id AS connectorId, desired_state AS desiredState, revision';
 
 function validateDefinition(value: BridgeDefinition) {
@@ -39,8 +40,12 @@ export function openHostStore(path: string): HostStore {
         ) STRICT;
         PRAGMA application_id = ${APPLICATION_ID};
         PRAGMA user_version = ${SCHEMA_VERSION};`);
-      } else if (version !== SCHEMA_VERSION || application !== APPLICATION_ID) {
+      } else if (![1, SCHEMA_VERSION].includes(version) || application !== APPLICATION_ID) {
         throw new Error('Unsupported host store version or database identity');
+      }
+      if (version < 2) {
+        createPublicationTable(db);
+        db.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       }
     }).immediate();
     const mode = db.query<{ journal_mode: string }, []>('PRAGMA journal_mode = WAL').get();
@@ -80,7 +85,12 @@ export function openHostStore(path: string): HostStore {
       if (!registration) throw new Error('Bridge update did not produce a registration');
       return { saved: true, registration };
     });
+    const publications = createPublicationRepository({
+      db, path, get, save: (definition, revision) => save.immediate(definition, revision),
+      guard() { if (closed) throw new Error('Host store is closed'); },
+    });
     return {
+      publications,
       bridges: {
         get,
         async save(definition, expectedRevision) {
@@ -93,7 +103,7 @@ export function openHostStore(path: string): HostStore {
         },
       },
       async close() {
-        if (!closed) { db.close(true); closed = true; }
+        if (!closed) { publications.close(); db.close(true); closed = true; }
       },
     };
   } catch (error) {

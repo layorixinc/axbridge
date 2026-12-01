@@ -8,8 +8,12 @@ const revision = z.number().int().positive();
 const desiredState = z.enum(['published', 'unpublished']);
 
 /** Actor identity and destination URLs are deliberately absent from management input. */
+export const CreateBridgeCommandSchema = z.object({
+  version: z.literal(WIRE_VERSION), requestId: z.uuid(), bridgeId,
+}).strict();
+
 export const PublicationCommandSchema = z.object({
-  version: z.literal(WIRE_VERSION), bridgeId, expectedRevision: revision, desiredState,
+  version: z.literal(WIRE_VERSION), requestId: z.uuid(), bridgeId, expectedRevision: revision, desiredState,
 }).strict();
 
 export const BridgeViewSchema = z.object({
@@ -46,6 +50,7 @@ export const BindingAssignmentSchema = z.object({
   bridgeRevision: revision, generation: revision, forwardPort: z.number().int().min(1).max(65535),
 }).strict();
 
+export type CreateBridgeCommand = z.infer<typeof CreateBridgeCommandSchema>;
 export type PublicationCommand = z.infer<typeof PublicationCommandSchema>;
 export type BridgeView = z.infer<typeof BridgeViewSchema>;
 export type OperationReceipt = z.infer<typeof OperationReceiptSchema>;
