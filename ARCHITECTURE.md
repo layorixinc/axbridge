@@ -245,7 +245,7 @@ New compatibility constraint: oidc-provider rejects structured JWT introspection
 
 Official sources: [openid-client](https://github.com/panva/openid-client), [jose](https://github.com/panva/jose), [oidc-provider](https://github.com/panva/node-oidc-provider), [OS keyring](https://github.com/Brooooooklyn/keyring-node). Context7 documentation lookup was attempted but quota-limited; official upstream documentation and exact installed APIs were used instead.
 
-## Cross-platform secret storage correction
+## Cross-platform native storage correction (historical implementation)
 
 User requirement supersedes the initial Windows-only scope: one `createNativeSecretStore` implementation must select Windows Credential Manager, macOS Keychain or Linux Secret Service through the existing maintained keyring binding. Remove the Windows-specific API/module rather than keeping an alias. Pin Linux entries explicitly to `secret-service`: upstream's default keyutils fallback is memory-only and is unacceptable for durable connector credentials. Missing/locked/inaccessible native storage must reject, never return missing/success or fall back to a file or memory. Headless Linux needs an independently provisioned, unlocked Secret Service and session D-Bus; this application does not install/unlock a daemon or invent an encryption key.
 
@@ -254,4 +254,65 @@ Preserve exact namespace/reference isolation, missing-entry semantics, native er
 Acceptance: record a failing new portable adapter import before implementation; migrate every caller and remove obsolete names; run native namespace/replacement/deletion/invalid-input regressions and separate-process persistence/deletion on reachable platforms. This Windows host has no installed WSL runtime; Linux and macOS native acceptance cannot be claimed from source inspection or Windows execution. Record that limit, not fake-platform success.
 
 Correction verification: after observing the new adapter's missing-module red, migrated all callers and removed the old Windows module/export/test filename. Three portable/native scenarios passed with explicit native opt-in (37 assertions); the actual common multi-process verifier passed on Windows with writer/reader/deleter PIDs 32496/65916/62060 and deleted its synthetic entry. Type checking passed. The independent OAuth path was not rerun for this storage-only migration. macOS/Linux actual backend behavior, locked-store failures, reboot persistence and packaged native addons remain unverified; lack of WSL was observed rather than worked around with a fake platform.
+
+## Internal encrypted vault redesign — selected direction, not implemented
+
+This user-requested design supersedes platform keychains as the product storage direction. Platform keychains are not required. axbridge will own one cross-platform encrypted vault per host/connector installation; no Secret Service, Keychain or Credential Manager dependency. The existing native adapter remains the current implementation until an explicit implementation cutover. Do not describe this proposal as shipped, remove working code in this design-only change, or silently migrate/delete native credentials.
+
+### Storage and cryptography
+
+Use a maintained standard encryption format, not a new cipher, KDF, nonce scheme or encryption protocol. Candidate: `age-encryption` 0.3.1 (BSD-3-Clause), the upstream TypeScript age implementation. Official documentation supports Bun and exposes identity generation, recipient encryption and passphrase encryption; Context7 v0.3.1 docs and exact upstream source were inspected. No dependency was installed or runtime compatibility claimed in this design turn.
+
+Proposed private application directory, separate from executable/cache and separate for host and connector roles:
+
+| File | Contents and ownership |
+| --- | --- |
+| `platform.sqlite` | Existing platform metadata; opaque credential references and policy only, never plaintext secret values or unlock material |
+| `vault/key.age` | Standard age passphrase-encrypted payload containing app format version, vault ID and an age-generated private identity |
+| `vault/secrets.age` | Standard age recipient-encrypted payload containing matching vault ID, format version, revision and reference/value entries |
+| `vault/lock.sqlite` | Dedicated SQLite writer lock only; no secret values. Never unlink it to steal a lock |
+
+The passphrase unlocks `key.age` once. The resulting age identity decrypts `secrets.age`; subsequent secret updates use recipient encryption without rerunning the password KDF. Whole-file encrypted replacement is appropriate for a bounded small credential store, not application documents or per-request database traffic. Application plaintext serialization is versioned data, not a new cryptographic envelope; the age library owns cryptographic encoding, randomness and verification. Validate matching vault IDs, unique references, expected schemas and supported versions before exposing any entry.
+
+### Unlock material and unattended execution
+
+- Default: a hidden local startup prompt; confirm the passphrase at vault creation. Do not put it in argv, URLs, logs, metadata, the executable or a plaintext sibling file. Do not silently trim/normalize an entered passphrase.
+- Headless automation: an explicitly configured inherited pipe/file descriptor injects unlock material from an independently controlled deployment secret. Any future CLI spelling is a proposal until implemented. Do not default to environment variables or a persistent plaintext unlock file.
+- A single command can launch and prompt. Secure unattended restart cannot derive its only protection from secrets stored alongside the ciphertext: it requires an external trust root or intentionally weaker file-permission-only protection. This design selects external injection rather than claiming both no external key and meaningful encrypted-at-rest protection.
+- Keep the unlocked identity and necessary plaintext only for the owning process lifetime; release the passphrase references after unlock. JavaScript strings/GC do not provide guaranteed zeroization, nor does encryption protect a compromised running process or same-user privileged code.
+- Wrong passphrase, malformed/truncated ciphertext, missing half of a vault, unsupported version or mismatched vault ID fails closed; never initialize an empty vault as recovery. Creation and opening are separate operations.
+
+Upstream scrypt passphrase handling supplies the KDF/salt and rejects work factors above 20. That ceiling is not proof of acceptable memory/latency: measure defaults and worst accepted inputs before selecting a release dependency. Do not copy the low work factor in a documentation example or implement a custom header/KDF parser to bypass checks.
+
+### API and lifecycle
+
+Proposed `src/secrets/vault.ts`: explicit `createVault(...)` and `openVault(...)`, returning an unlocked object implementing the existing `SecretStore` plus an idempotent asynchronous `close()`. The existing get/set/delete contract stays intact: null means an absent reference in a valid unlocked vault, not a locked/missing/unreadable store. Calls after close/fault reject. References are opaque keys, never filesystem paths. Retain current reference/value validation and add an aggregate plaintext/ciphertext size bound (initial proposal: 1 MiB plaintext, at most 1024 entries); enforce bounds before expensive work and before serialization/commit.
+
+Acquire a dedicated `BEGIN IMMEDIATE` SQLite writer lock for the open vault's lifetime, with bounded/zero contention wait and a single in-process operation queue. A second owner fails explicitly; do not use PID/TTL lock stealing. A process crash must release the SQLite lock through the OS while preserving the database pathname. SQLite is already part of the selected Bun runtime; this lock database must not be the application metadata database. Prove this arrangement with separate processes before runtime adoption.
+
+Mutations serialize: validate candidate snapshot -> encrypt -> exclusively create a random sibling temporary file -> write and sync -> atomically replace the ciphertext on the same filesystem -> complete supported durability barriers -> publish the new in-memory snapshot -> resolve. No plaintext temporary files. Before replacement, failure preserves the prior snapshot. If replacement may have happened but durability completion fails, report an indeterminate commit, fault the vault and require reopen/reconciliation; do not pretend the old snapshot is authoritative or automatically retry. Windows rename/ACL/durability behavior requires actual proof, not POSIX assumptions.
+
+Close rejects new work, waits for the current bounded mutation to settle, discards owned plaintext/key references and releases the lock. The composition root must separately stop credential-using connector/gateway activity and release its own credential copies. Closing a vault is not server-side credential revocation and cannot retract strings already returned to consumers.
+
+Native engine credential handoff remains a separate runtime integration gate. The vault API must not lead consumers to put unlock material in frpc/cloudflared argv, logs or configuration. Prove each engine's supported credential input and any bounded protected temporary-artifact lifecycle explicitly; encrypted persistence alone does not establish safe runtime secret delivery.
+
+Keep the directory private: POSIX 0700/0600 as applicable, Windows owner-restricted ACLs rather than assuming chmod enforces them. Refuse symlink/redirection into unapproved paths and unsafe ownership/permissions. Cross-platform storage does not remove OS-specific filesystem security requirements. Explicit creation may leave an incomplete new directory after a crash; opening must report it, not silently recreate it.
+
+### Recovery and threat boundaries
+
+Changing the unlock passphrase re-encrypts `key.age` using the same atomic replacement procedure; it does not require re-encrypting all entries. Rotating the actual data identity is a different, explicitly coordinated operation and is not implied by password change. An encrypted backup contains a consistent `key.age`/`secrets.age` pair taken under the vault lock. Losing the passphrase without an independently protected recovery copy is unrecoverable; the fallback is upstream credential revocation and re-enrollment, not a backdoor.
+
+Old backups can still decrypt with their old passphrase, and authenticated encryption does not prevent restoring an older valid file pair. Revisions help normal consistency but are not anti-rollback without an independent trusted anchor. Durable issuer/platform revocation policy remains authoritative outside this vault; restoring old connector tokens must not revive revoked access. File encryption is not sender authentication, OS access isolation, document authorization or live credential revocation. No automatic cloud backup or secret export endpoint is introduced.
+
+### Implementation gates and cutover
+
+1. Prove the pinned library under Bun: cross-process reopen, standard age interoperability, wrong passphrase, changed/truncated ciphertext, Unicode input and bounded KDF behavior. Do not implement cryptography to fill an incompatibility.
+2. Write/observe failing vault regressions, then implement open/create/get/set/delete/close, bounded serialized operations and immutable validated snapshots.
+3. Exercise actual separate-process lock contention, forced-writer death, crash stages around replacement, indeterminate commit handling, disk/permission failures, password change and consistent encrypted backup/reopen. Search only synthetic fixture files for known synthetic plaintext markers, never user data.
+4. Verify filesystem permissions, replacement and process recovery on Windows, macOS and Linux. No platform-specific secret daemon should be needed. Distinguish functional reopen from measured power-loss durability.
+5. Migrate all callers to the internal vault and remove the native adapter, native-only tests and `@napi-rs/keyring` dependency in one implementation cutover. No dual-backend fallback, alias or automatic keychain enumeration/deletion. Existing real credentials, if any, need an explicitly authorized migration or re-enrollment; current synthetic test evidence is not permission to inspect them.
+
+This turn updates design only. No new credential files, passphrases, runtime provider, vault implementation, native credential changes or additional live-platform verification were produced.
+
+References: [age-encryption v0.3.1](https://github.com/FiloSottile/typage/tree/v0.3.1), [passphrase handling and work-factor ceiling](https://github.com/FiloSottile/typage/blob/v0.3.1/lib/recipients.ts), [age file format](https://age-encryption.org/v1).
 

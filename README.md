@@ -6,6 +6,14 @@ Publish local applications through an authenticated gateway and an outbound conn
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and implementation gates. Host bridge metadata has a real SQLite adapter; scoped frp admission has a private HTTP hook and native compatibility proof; secrets have a common Windows/macOS/Linux native adapter. Production identity/connector persistence, native process supervision and console still require concrete implementations.
 
+### Selected replacement: internal encrypted vault (design only)
+
+The product direction is now an axbridge-owned encrypted file vault, not mandatory OS keychains. See [the internal vault design](ARCHITECTURE.md#internal-encrypted-vault-redesign--selected-direction-not-implemented). Proposed `key.age` protects a generated age identity with an unlock passphrase; `secrets.age` holds the encrypted credential entries; platform SQLite stores references/policy only. Use a maintained standard age implementation, not custom cryptography.
+
+Default startup requires a hidden local unlock prompt. Unattended startup requires independently injected unlock material through an explicitly configured pipe/file descriptor; saving the plaintext key beside the vault is not meaningful encrypted-at-rest protection. Lost passphrases and valid old-backup rollback have explicit limits in the design.
+
+The native adapter documented below is still the implemented baseline, not the selected final backend. The internal vault, library compatibility, permissions, crash-safe replacement and key lifecycle are not implemented or verified yet. A later implementation cutover will migrate callers and remove the native dependency without silent credential migration/deletion.
+
 ## Implemented boundary
 
 `src/transport/bridge-proxy.ts` implements the fixed-upstream streaming endpoint using `node:http` and `httpxy` 0.5.6. `src/app/host.ts` now composes the registry-backed gateway with required identity/binding providers. No production identity provider, console, enrollment service or native process implementation is supplied.
