@@ -1,6 +1,9 @@
 import * as client from 'openid-client';
 import { createRemoteJWKSet, errors, jwtVerify } from 'jose';
-import { createNativeSecretStore } from '../src/secrets/native-store';
+import { createVault, openVault, type Vault } from '../src/secrets/vault';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 async function reject(action: () => Promise<unknown>, matches: (error: unknown) => boolean, label: string) {
@@ -8,47 +11,19 @@ async function reject(action: () => Promise<unknown>, matches: (error: unknown) 
   throw new Error(`Unexpected acceptance: ${label}`);
 }
 
-if (process.argv[2] === '--secret-worker') {
-  const [mode, namespace, reference] = process.argv.slice(3);
-  assert(mode && namespace && reference, 'Missing worker arguments');
-  const input = await new Response(Bun.stdin.stream()).json() as { value: string };
-  const store = createNativeSecretStore(namespace);
-  if (mode === 'write') await store.set(reference, input.value);
-  else if (mode === 'read') assert(await store.get(reference) === input.value, 'Secret did not survive writer exit');
-  else if (mode === 'delete') { await store.delete(reference); assert(await store.get(reference) === null, 'Secret deletion failed'); }
-  else throw new Error('Unknown worker mode');
-  console.log(JSON.stringify({ passed: true, pid: process.pid }));
-} else {
-  const namespace = `axbridge.compat.${crypto.randomUUID()}`, reference = crypto.randomUUID();
-  const store = createNativeSecretStore(namespace), value = crypto.randomUUID();
-  const pids: number[] = [];
-  try {
-    for (const mode of ['write', 'read', 'delete']) {
-      // Synthetic secret travels through the anonymous stdin pipe, never argv/environment/logs.
-      const child = Bun.spawn([process.execPath, import.meta.path, '--secret-worker', mode, namespace, reference], {
-        stdin: 'pipe', stdout: 'pipe', stderr: 'inherit',
-      });
-      const timer = setTimeout(() => child.kill(), 10_000);
-      try {
-        child.stdin.write(JSON.stringify({ value })); child.stdin.end();
-        const [text, exit] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-        assert(exit === 0, `Secret worker failed: ${mode}`);
-        const result = JSON.parse(text) as { passed: boolean; pid: number };
-        assert(result.passed && result.pid !== process.pid, 'Invalid worker outcome'); pids.push(result.pid);
-      } finally { clearTimeout(timer); }
-    }
-    assert(new Set(pids).size === 3 && await store.get(reference) === null, 'Secret worker isolation/cleanup failed');
-    console.log(JSON.stringify({ test: 'native-secret-cross-process', platform: process.platform, passed: true, workerPids: pids }));
-  } finally { await store.delete(reference); }
-  if (process.argv.includes('--secrets-only')) {
-    console.log(JSON.stringify({ test: 'cleanup', temporarySecretsRemoved: true }));
-    process.exit(0);
-  }
-
+if (process.argv.length > 2) throw new Error('This fixture takes no arguments; use verify-vault.ts for standalone vault checks');
+const root = await mkdtemp(join(tmpdir(), 'axbridge-identity-vault-'));
+const directory = join(root, 'vault'), passphrase = crypto.randomUUID();
+let vault: Vault | undefined;
+try {
+  vault = await createVault({ directory, passphrase });
   const identities = [
     { id: 'connector-fixture', secret: crypto.randomUUID(), resource: 'https://connector.axbridge.invalid', scope: 'connector:connect' },
     { id: 'agent-fixture', secret: crypto.randomUUID(), resource: 'https://mcp.axbridge.invalid', scope: 'bridge:access' },
   ];
+  for (const identity of identities) await vault.set(identity.id, identity.secret);
+  await vault.close();
+  vault = await openVault({ directory, passphrase });
   const node = Bun.which('node'); assert(node, 'Install supported Node.js for the development-only issuer fixture');
   const issuerProcess = Bun.spawn([node, `${import.meta.dir}/fixtures/identity-issuer.ts`], {
     stdin: 'pipe', stdout: 'pipe', stderr: 'inherit',
@@ -69,8 +44,11 @@ if (process.argv[2] === '--secret-worker') {
     assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(issuer), 'Issuer must remain isolated on loopback');
     console.log(JSON.stringify({ test: 'supported-node-issuer-started', pid: started.pid, runtime: started.runtime }));
     const configurations = [];
-    for (const identity of identities) configurations.push(await client.discovery(new URL(issuer), identity.id, identity.secret,
-      undefined, { execute: [client.allowInsecureRequests], timeout: 5 }));
+    for (const identity of identities) {
+      const saved = await vault.get(identity.id); assert(saved !== null, 'Missing persisted OAuth credential');
+      configurations.push(await client.discovery(new URL(issuer), identity.id, saved,
+        undefined, { execute: [client.allowInsecureRequests], timeout: 5 }));
+    }
     const [connector, agent] = configurations;
     assert(connector && agent, 'Missing discovered clients');
     const jwks = createRemoteJWKSet(new URL(connector.serverMetadata().jwks_uri!), { timeoutDuration: 2000 });
@@ -121,6 +99,9 @@ if (process.argv[2] === '--secret-worker') {
     const exit = await issuerProcess.exited;
     clearTimeout(issuerDeadline);
     assert(exit === 0, 'Issuer cleanup failed');
-    console.log(JSON.stringify({ test: 'cleanup', temporaryIssuerStopped: true, temporarySecretsRemoved: true }));
+    console.log(JSON.stringify({ test: 'issuer-cleanup', temporaryIssuerStopped: true }));
   }
+} finally {
+  await vault?.close(); await rm(root, { recursive: true, force: true });
+  console.log(JSON.stringify({ test: 'vault-cleanup', temporaryEncryptedVaultRemoved: true }));
 }

@@ -4,15 +4,15 @@ Publish local applications through an authenticated gateway and an outbound conn
 
 ## Module structure and contracts
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and implementation gates. Host bridge metadata has a real SQLite adapter; scoped frp admission has a private HTTP hook and native compatibility proof; secrets have a common Windows/macOS/Linux native adapter. Production identity/connector persistence, native process supervision and console still require concrete implementations.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and implementation gates. Host metadata has a real SQLite adapter, frp admission has a private scoped HTTP hook, and secrets use an internal encrypted vault with no OS keychain dependency. Production identity/connector persistence, native process supervision and console still require concrete implementations.
 
-### Selected replacement: internal encrypted vault (design only)
+### Internal encrypted vault
 
-The product direction is now an axbridge-owned encrypted file vault, not mandatory OS keychains. See [the internal vault design](ARCHITECTURE.md#internal-encrypted-vault-redesign--selected-direction-not-implemented). Proposed `key.age` protects a generated age identity with an unlock passphrase; `secrets.age` holds the encrypted credential entries; platform SQLite stores references/policy only. Use a maintained standard age implementation, not custom cryptography.
+`src/secrets/vault.ts` provides `createVault`, `openVault`, `get/set/delete`, `changePassphrase`, `backup` and `close`. See [the vault contract](ARCHITECTURE.md#internal-encrypted-vault). Standard age-encrypted `key.age` protects a generated data identity with a passphrase; `secrets.age` protects entries. Platform SQLite stores references/policy only. A dedicated SQLite writer lock prevents two owners.
 
-Default startup requires a hidden local unlock prompt. Unattended startup requires independently injected unlock material through an explicitly configured pipe/file descriptor; saving the plaintext key beside the vault is not meaningful encrypted-at-rest protection. Lost passphrases and valid old-backup rollback have explicit limits in the design.
+Wrong unlock material, malformed/mixed/future payloads and unsafe filesystem permissions fail closed. Writes replace encrypted files atomically; uncertain replacement faults the vault instead of guessing or replaying. Password changes rewrap the identity only; encrypted backup creates a separate new private directory. Values, file sizes and operation queues are bounded.
 
-The native adapter documented below is still the implemented baseline, not the selected final backend. The internal vault, library compatibility, permissions, crash-safe replacement and key lifecycle are not implemented or verified yet. A later implementation cutover will migrate callers and remove the native dependency without silent credential migration/deletion.
+Callers supply unlock material. Hidden-prompt/FD startup and the runnable host/connector CLI are not implemented by this storage API. Secure unattended startup needs external unlock-material injection; do not save a plaintext key beside the vault. Lost-passphrase and valid-old-backup rollback limits remain. The native keyring backend and dependency have been removed without inspecting/migrating existing credentials.
 
 ## Implemented boundary
 
@@ -34,7 +34,7 @@ The gateway authorizes the owner principal, credential use/capability/bridge sco
 
 `src/tunnel/admission.ts` checks credential-pinned host reservations against current owner, connector, revision, generation and port. `src/tunnel/frp-hook.ts` implements a bounded loopback-only frp 0.72.0 callback listener with server-owned session namespaces/epochs and credential checks on Login, Ping and NewWorkConn. It requires an injected real verifier and native OIDC validation; it neither issues credentials nor confirms bindings. Client metadata is not identity.
 
-`src/secrets/native-store.ts` implements `SecretStore` through `createNativeSecretStore` and `@napi-rs/keyring` 2.1.2 asynchronous native calls. Windows uses Credential Manager; macOS uses Keychain; Linux explicitly requires Secret Service, disabling the upstream memory-only keyutils fallback. Linux requires an available/unlocked service (such as GNOME Keyring or another compatible Secret Service) and session D-Bus; headless environments must provision these separately. This library never installs/unlocks a daemon or falls back to plaintext/files/memory. Unsupported OSes and native storage failures reject. Namespaces/references are exact; invalid input fails before entry creation, absent entries return null, and native errors propagate. The 2560-byte UTF-8 value limit is portable across backends. OS-user keychains do not isolate against malicious code running as that same user. No existing credentials are enumerated.
+The vault uses `age-encryption` 0.3.1 (BSD-3-Clause) and serialized disposable KDF workers, not custom cryptography or a platform secret daemon. Application-owned private directories/files are required: current-user POSIX ownership/modes or explicit Windows ACLs verified through system Windows PowerShell. Links/hardlinks and unsafe permissions reject. Windows file replacement is tested, but directory flush/power-loss guarantees are not claimed. Same-user process compromise and guaranteed JS memory erasure are outside this boundary.
 
 No firewall, DNS, Cloudflare account, Windows service or private app configuration is modified by this library.
 
@@ -59,13 +59,13 @@ Environment observed: Windows x64, Bun 1.4.2, frp 0.72.0, cloudflared 2026.6.1, 
 
 | Scenario | Observed result |
 | --- | --- |
-| Prior full regression run, before portable secret migration | 54 passed, 0 failed; 199 assertions |
+| Current full local regression suite | 61 passed, 1 POSIX-only skip on Windows, 0 failed; 233 assertions |
 | New real-database HostStore contract tests | 15 passed |
 | HostStore live separate-process persistence/CAS | Reopen passed; same revision produced 1 success/1 conflict and durable revision 2 |
 | New admission policy/private HTTP hook regressions | 13 passed |
 | Actual local frps/frpc OIDC/WS admission | Two owner bindings; invalid JWT, scope/port/type/group spoofing, work-token substitution, stale generation, expiry, revocation and hook outage rejected |
-| Windows Credential Manager | 2 native regression scenarios; three separate processes wrote/read/deleted an isolated synthetic secret |
-| Portable secret adapter, Windows native run | 3 passed, 37 assertions; separate-process write/read/delete and type checking passed |
+| Internal vault contracts | Reopen, serialization, rotation/backup, bounds, corruption, duplicate/future/mixed payload denial and close behavior passed |
+| Actual vault processes and independent format | Lock contention/owner kill, crash/IO fault boundaries, private ACL rejection, encrypted-artifact checks and bidirectional Go age 1.3.2 interoperability passed |
 | Maintained OAuth components | Bun client + Node issuer: discovery, JWT verification, opaque token introspection/revocation and invalid credential/resource/audience/signature rejection passed |
 | TypeScript checking | Passed |
 | Public WSS/frp and real MCP negotiation/read/write | Passed, with system CA validation |
@@ -87,30 +87,28 @@ bun run typecheck
 bun scripts/verify-host-store.ts
 ```
 
-### Reproduce identity/secret compatibility
+### Reproduce vault and identity compatibility
 
-Requires Windows Credential Manager, an unlocked macOS Keychain, or an available/unlocked Linux Secret Service with session D-Bus. Bun is required; supported Node.js is needed only for the independent OAuth fixture, not `--secrets-only`.
+No OS keychain or Secret Service is needed. Run the vault regressions under Bun; the complete live verifier also needs a separately verified standard age CLI:
+
+```sh
+bun test test/vault.test.ts
+bun scripts/verify-vault.ts --age /verified/age-executable
+```
+
+The verifier uses isolated encrypted files and actual independent processes. Fault injection is child-local; no production test hook or shared module mock exists. Go age receives identities/plaintext over anonymous pipes. It only scans its own synthetic artifacts for known synthetic markers and removes its fixtures/processes afterward.
+
+The OAuth fixture additionally requires supported Node.js, runs its development issuer on random loopback, and persists/reopens its client credentials through the vault:
 
 ```sh
 bun scripts/verify-identity-compatibility.ts
 ```
 
-Native regression tests are opt-in so normal unit runs do not require a desktop keychain or trigger unlock prompts:
-
-```sh
-AXBRIDGE_TEST_NATIVE_SECRETS=1 bun test test/native-secret-store.test.ts
-bun scripts/verify-identity-compatibility.ts --secrets-only
-```
-
-In PowerShell, set `$env:AXBRIDGE_TEST_NATIVE_SECRETS = '1'` before the test command instead of using the shell assignment prefix. Portable input-validation tests run by default. Native tests and the multi-process verifier do not skip or substitute storage when an explicitly requested backend is unavailable.
-
-Portability correction: all callers now use the common adapter; the Windows-specific module/API has been removed. The corrected adapter passed 3 scenarios/37 assertions and three-process persistence/deletion on Windows. macOS and Linux native execution, locked-store failures, reboot persistence and compiled-executable native-addon packaging remain unverified. This PC has no installed WSL runtime; no Linux environment or keyring service was installed to manufacture verification.
-
-Observed identity probe: Bun 1.4.2, Node 24.16.0, `openid-client` 6.9.1, `oidc-provider` 9.15.1, `jose` 6.2.19 and `@napi-rs/keyring` 2.1.2. These npm packages are MIT-licensed, but native binaries include separately licensed components: Linux's bundled libdbus is `AFL-2.1 OR GPL-2.0-or-later`. Redistribution must retain/review each platform's bundled third-party notices, not label the entire native payload MIT. The development issuer binds random loopback only, uses temporary in-memory state, and exits with the parent pipe. Synthetic secrets travel through stdin, not arguments/environment/logs; temporary native keychain entries are removed. No existing credentials are enumerated or read.
+Observed: Windows x64, Bun 1.4.2, Node 24.16.0, age-encryption 0.3.1, independent Go age 1.3.2, openid-client 6.9.1, oidc-provider 9.15.1 and jose 6.2.19. The previous native keyring experiments are historical, not a required backend. macOS/Linux filesystem execution, real reboot/power loss, full-disk exhaustion and compiled worker/ACL-tool packaging remain unverified.
 
 Important observed limits: oidc-provider warns that Bun is unsupported, so the fixture runs it under Node rather than hiding that warning. Its structured JWT access tokens cannot be introspected or revoked at the issuer endpoints (`unsupported_token_type`); both outcomes are explicitly checked and reported. The agent candidate therefore exercises opaque access tokens for issuer-managed revocation; the connector candidate exercises a resource-bound JWT. Connector JWT revocation still requires durable platform credential checks/invalidation, not signature validation alone. The issuer's development in-memory adapter warning is expected and must not be used in production.
 
-These are component choices/compatibility evidence, not a selected cloud vendor or running authentication service. Browser authorization-code/PKCE callbacks, durable CredentialVerifier/revocation integration, actual provider-to-frp composition, hosted clients and standalone native-addon packaging remain unverified. No runtime gateway authentication is bypassed to run this probe.
+These are component choices/compatibility evidence, not a selected cloud vendor or running authentication service. Browser authorization-code/PKCE callbacks, durable CredentialVerifier/revocation integration, actual provider-to-frp composition and hosted clients remain unverified. No gateway authentication is bypassed to run the probe.
 
 ### Reproduce local native admission
 
