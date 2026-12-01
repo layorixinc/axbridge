@@ -1,6 +1,10 @@
 import { Database } from 'bun:sqlite';
 import * as z from 'zod/v4';
 import { CredentialDefinitionSchema, CredentialRecordSchema, type CredentialCatalog, type CredentialRecord } from '../identity/records';
+import type { EnrollmentRepository } from '../connector/enrollment-records';
+import { createEnrollmentRepository } from './enrollments';
+
+export interface CredentialStore extends CredentialCatalog { readonly enrollments: EnrollmentRepository }
 
 const APPLICATION_ID = 0x41584352; // AXCR; independent from host metadata and vault locks.
 const columns = `credential_id AS credentialId, issuer, subject, token_id AS tokenId,
@@ -20,7 +24,7 @@ function decode(value: unknown): CredentialRecord | null {
 }
 
 /** No bearer tokens, passwords, signing keys or mutable grant updates are stored here. */
-export function openCredentialStore(path: string): CredentialCatalog {
+export function openCredentialStore(path: string): CredentialStore {
   if (!path.trim() || path === ':memory:' || path.startsWith('file:')) throw new TypeError('A filesystem credential database path is required');
   const db = new Database(path, { strict: true });
   try {
@@ -38,7 +42,17 @@ export function openCredentialStore(path: string): CredentialCatalog {
           revoked_at INTEGER CHECK(revoked_at IS NULL OR revoked_at BETWEEN 1 AND 9007199254740991),
           UNIQUE(issuer,subject,token_id)
         ) STRICT; PRAGMA application_id = ${APPLICATION_ID}; PRAGMA user_version = 1;`);
-      } else if (version !== 1 || application !== APPLICATION_ID) throw new Error('Unsupported credential database identity/version');
+      } else if (![1, 2].includes(version) || application !== APPLICATION_ID) throw new Error('Unsupported credential database identity/version');
+      if (version < 2) {
+        db.run(`CREATE TABLE enrollments (
+          id TEXT PRIMARY KEY NOT NULL, token_hash TEXT UNIQUE NOT NULL, connector_id TEXT NOT NULL,
+          state TEXT NOT NULL, record TEXT NOT NULL, client_key TEXT UNIQUE, current_credential_id TEXT
+        ) STRICT;
+        CREATE UNIQUE INDEX enrollment_active_slot ON enrollments(connector_id)
+          WHERE state IN ('provisioning','issued','registered','indeterminate');
+        CREATE INDEX enrollment_current_credential ON enrollments(current_credential_id);
+        PRAGMA user_version=2;`);
+      }
     }).immediate();
     const mode = db.query<{ journal_mode: string }, []>('PRAGMA journal_mode = WAL').get();
     if (mode?.journal_mode !== 'wal') throw new Error('Credential store requires WAL');
@@ -52,7 +66,7 @@ export function openCredentialStore(path: string): CredentialCatalog {
     let closed = false;
     const guard = () => { if (closed) throw new Error('Credential store is closed'); };
     const id = z.string().min(1).max(256);
-    return {
+    const catalog: CredentialCatalog = {
       register(input) {
         guard(); const value = CredentialDefinitionSchema.parse(input);
         return decode(insert.get(value.credentialId, value.issuer, value.subject, value.tokenId, value.owner.issuer, value.owner.subject,
@@ -63,5 +77,6 @@ export function openCredentialStore(path: string): CredentialCatalog {
       revoke(credentialId) { guard(); return decode(revoke.get(Date.now(), id.parse(credentialId))); },
       close() { if (!closed) { closed = true; db.close(true); } },
     };
+    return Object.assign(catalog, { enrollments: createEnrollmentRepository(db, catalog) });
   } catch (error) { db.close(true); throw error; }
 }

@@ -79,7 +79,7 @@ test('invalid inputs cannot modify existing data and close drains accepted work'
     await expect(vault.set(reference, 'value')).rejects.toBeInstanceOf(TypeError);
     await expect(vault.delete(reference)).rejects.toBeInstanceOf(TypeError);
   }
-  for (const value of ['', 'a\0b', 'x'.repeat(2561), '密'.repeat(854)]) await expect(vault.set('stable', value)).rejects.toBeInstanceOf(TypeError);
+  for (const value of ['', 'a\0b', 'x'.repeat(65537), '密'.repeat(21846)]) await expect(vault.set('stable', value)).rejects.toBeInstanceOf(TypeError);
   expect(await vault.get('stable')).toBe('original');
   const pending = vault.set('accepted', 'persisted'); const closing = vault.close();
   await expect(vault.get('accepted')).rejects.toThrow(/closed/i);
@@ -141,4 +141,17 @@ test('aggregate capacity failure preserves the prior encrypted snapshot', async 
   expect(await openedVault.get('overflow')).toBeNull();
   expect(await openedVault.get('k0')).toBe('x'.repeat(1011));
   expect(await readFile(join(directory, 'secrets.age'))).toEqual(Buffer.from(ciphertext));
+}, 30_000);
+
+test('compare-and-set has one local registration winner and never overwrites a stale snapshot', async () => {
+  const { directory } = await fixture(), vault = await create(directory);
+  const results = await Promise.all([vault.compareAndSet('registration', null, 'first'), vault.compareAndSet('registration', null, 'second')]);
+  expect(results.filter(Boolean)).toHaveLength(1);
+  const current = await vault.get('registration'); expect(current).not.toBeNull();
+  expect(await vault.compareAndSet('registration', 'stale', 'overwrite')).toBe(false);
+  expect(await vault.get('registration')).toBe(current);
+  expect(await vault.compareAndSet('registration', current, 'replacement')).toBe(true);
+  await vault.close();
+  const reopened = await openVault({ directory, passphrase }); opened.push(reopened);
+  expect(await reopened.get('registration')).toBe('replacement');
 }, 30_000);

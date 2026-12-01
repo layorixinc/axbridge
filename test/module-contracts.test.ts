@@ -42,7 +42,9 @@ test('host configuration cannot silently bind public interfaces or select the co
 test('management views and enrollment cannot leak secrets or override the approved local destination', () => {
   const view = { version: 1, bridgeId: 'alpha', revision: 1, desiredState: 'published', connection: 'ready' };
   expect(BridgeViewSchema.safeParse({ ...view, credential: 'secret' }).success).toBe(false);
-  const enrollment = { version: 1, bridgeId: 'alpha', connectorId: 'connector', credential: 'issued-once', expiresAt: 1000 };
+  const enrollment = { version: 1, bridgeId: 'alpha', connectorId: 'connector', credential: 'issued-once', expiresAt: 1000, connection: 'registered' };
+  expect(EnrollmentResultSchema.safeParse(enrollment).success).toBe(true);
+  expect(EnrollmentResultSchema.safeParse({ ...enrollment, connection: 'ready' }).success).toBe(false);
   expect(EnrollmentResultSchema.safeParse({ ...enrollment, localEndpoint: 'http://private:5555/mcp' }).success).toBe(false);
 });
 

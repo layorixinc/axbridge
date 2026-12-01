@@ -1,16 +1,20 @@
 import type { BridgeRepository } from '../bridge/ports';
 import type { ConnectorConfig } from '../config/connector';
+import type { ConnectorCredential } from '../wire/contracts';
 
-/** Platform metadata only. Host SQLite is implemented; connector persistence remains a port. */
+/** Host metadata is SQLite; connector configuration/credentials share one encrypted vault entry. */
 export interface HostStore {
   readonly bridges: BridgeRepository;
   close(): Promise<void>;
 }
 
 export interface ConnectorStore {
-  /** Validate persisted input with ConnectorConfigSchema before returning it. */
+  readonly credentialRef: string;
   read(): Promise<ConnectorConfig | null>;
-  /** Persist local approval and a secret reference; never a live signal or plaintext token. */
-  save(configuration: ConnectorConfig): Promise<void>;
+  readCredential(): Promise<ConnectorCredential | null>;
+  /** Configuration and secret are one encrypted atomic entry; initial save never overwrites. */
+  saveEnrollment(configuration: ConnectorConfig, credential: ConnectorCredential): Promise<void>;
+  replaceCredential(expectedId: string, credential: ConnectorCredential): Promise<void>;
+  /** Releases the adapter, not the caller-owned vault. */
   close(): Promise<void>;
 }

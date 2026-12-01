@@ -17,12 +17,18 @@ export interface CredentialAuthorityOptions {
   readonly maxPendingVerifications?: number;
 }
 export interface CredentialAuthority extends CredentialVerifier {
+  /** Issuer evidence only; callers must still enforce a durable reviewed registration. */
+  inspectIssuerToken(use: 'agent' | 'connector', token: string): Promise<VerifiedIssuerToken | null>;
   revoke(credentialId: string): CredentialRecord | null;
   close(): void;
 }
 const claimsSchema = z.object({ iss: z.string(), sub: z.string().min(1).max(512), jti: z.string().min(1).max(256),
   aud: z.union([z.string(), z.array(z.string()).length(1)]), iat: z.number().int().nonnegative(),
-  exp: z.number().int().positive(), scope: z.string().min(1).max(4096) });
+  exp: z.number().int().positive(), scope: z.string().min(1).max(4096), client_id: z.string().min(1).max(512).optional() });
+export interface VerifiedIssuerToken {
+  readonly use: 'agent' | 'connector'; readonly iss: string; readonly sub: string; readonly jti: string;
+  readonly aud: string; readonly iat: number; readonly exp: number; readonly scope: string; readonly client_id?: string;
+}
 
 function limit(value: number, maximum: number) {
   if (!Number.isSafeInteger(value) || value <= 0 || value > maximum) throw new TypeError('Invalid credential authority limit');
@@ -91,30 +97,32 @@ export function createCredentialAuthority(options: CredentialAuthorityOptions): 
     } catch { invalidateAll(); }
   }, sweepInterval);
   timer.unref();
+  async function inspectIssuerToken(use: 'agent' | 'connector', token: string): Promise<VerifiedIssuerToken | null> {
+    if (closed || pending >= maxPending || typeof token !== 'string' || !token || token.length > 16384) return null;
+    pending++;
+    try {
+      // Unverified iss only selects a pinned rule, never a destination or permission.
+      const untrusted = decodeJwt(token), rule = rules.find(rule => rule.use === use && rule.issuer === untrusted.iss);
+      if (!rule) return null;
+      const verified = await jwtVerify(token, resolvers.get(rule.jwksUrl)!, { issuer: rule.issuer, audience: rule.audience,
+        algorithms: rule.algorithms, typ: 'at+jwt', requiredClaims: ['sub', 'jti', 'iat', 'exp', 'scope'], clockTolerance: 0 });
+      const parsed = claimsSchema.safeParse(verified.payload); if (!parsed.success || closed) return null;
+      const claims = parsed.data, audience = typeof claims.aud === 'string' ? claims.aud : claims.aud[0]!;
+      if (audience !== rule.audience || claims.iat > Math.floor(Date.now() / 1000) || claims.exp <= claims.iat) return null;
+      return Object.freeze({ ...claims, aud: audience, use });
+    } catch { return null; } finally { pending--; }
+  }
   return {
+    inspectIssuerToken,
     async verify(presented: PresentedCredential): Promise<CredentialLease | null> {
-      if (closed || pending >= maxPending || presented.use === 'browser') return null;
+      if (closed || presented.use === 'browser') return null;
       let token: string;
       if (presented.use === 'agent') {
         if (typeof presented.authorization !== 'string') return null;
         const match = /^Bearer ([^\s]+)$/i.exec(presented.authorization); if (!match) return null; token = match[1]!;
       } else token = presented.token;
-      if (typeof token !== 'string' || !token || token.length > 16384) return null;
-      pending++;
-      try {
-        let claims: z.infer<typeof claimsSchema>;
-        try {
-          // Unverified iss selects only a preconfigured allowlisted rule. It never supplies a URL or permission.
-          const untrusted = decodeJwt(token);
-          const rule = rules.find(rule => rule.use === presented.use && rule.issuer === untrusted.iss);
-          if (!rule) return null;
-          const verified = await jwtVerify(token, resolvers.get(rule.jwksUrl)!, { issuer: rule.issuer, audience: rule.audience,
-            algorithms: rule.algorithms, typ: 'at+jwt', requiredClaims: ['sub', 'jti', 'iat', 'exp', 'scope'], clockTolerance: 0 });
-          const parsed = claimsSchema.safeParse(verified.payload); if (!parsed.success) return null; claims = parsed.data;
-          const audience = typeof claims.aud === 'string' ? claims.aud : claims.aud[0];
-          if (audience !== rule.audience || claims.iat > Math.floor(Date.now() / 1000) || claims.exp <= claims.iat) return null;
-        } catch { return null; }
-        if (closed) return null;
+      const claims = await inspectIssuerToken(presented.use, token);
+      if (!claims || closed) return null;
         // This read deliberately happens after every asynchronous signature/key operation.
         let record: CredentialRecord | null;
         try { record = options.store.lookup(claims.iss, claims.sub, claims.jti); }
@@ -122,7 +130,7 @@ export function createCredentialAuthority(options: CredentialAuthorityOptions): 
         if (!record) return null;
         if (record.revokedAt !== null) { invalidate(record.credentialId); return null; }
         if (record.use !== presented.use) return null;
-        const audience = typeof claims.aud === 'string' ? claims.aud : claims.aud[0];
+        const audience = claims.aud;
         if (record.audience !== audience) return null;
         const expiresAt = Math.min(record.expiresAt, claims.exp * 1000), now = Date.now();
         if (!Number.isSafeInteger(expiresAt) || expiresAt <= now) { invalidate(record.credentialId); return null; }
@@ -138,7 +146,6 @@ export function createCredentialAuthority(options: CredentialAuthorityOptions): 
         }
         return { credentialId: record.credentialId, principal: { id: credentialPrincipalId(record.owner) }, use: record.use,
           capabilities, bridgeIds: [...record.bridgeIds], expiresAt, revoked: controller.signal };
-      } finally { pending--; }
     },
     revoke(credentialId) {
       if (closed) throw new Error('Credential authority is closed');

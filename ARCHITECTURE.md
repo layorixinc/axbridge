@@ -1,6 +1,6 @@
 # axbridge module architecture
 
-Status: module contracts, validated configuration, owner-only gateway policy, fixed-upstream streaming/cancellation, durable bridge metadata, an internal encrypted vault, scoped frp admission and durable JWT credential verification/revocation are implemented. Production issuer provisioning, browser login, connector enrollment/registration, confirmed native binding activation, supervision, console and executable dispatch remain integration/design work, not a deployed product. `README.md` distinguishes local component proof from earlier public transport evidence. No infrastructure changes are authorized by this document.
+Status: owner-only gateway/streaming, durable metadata, encrypted vault, JWT authority, frp admission and protected connector enrollment/renewal are implemented. Enrollment has real OIDC integration and atomic host/local persistence, but returns registered-not-ready. Production identity-account setup, browser login, native binding/supervision, console and executable dispatch remain integration work, not a deployed product. No infrastructure changes are authorized by this document.
 
 ## Evidence and reference structures
 
@@ -35,57 +35,51 @@ Local SQLite updates and remote sockets are not one transaction. A policy-changi
 
 ## Current module foundation
 
-Use **one private Bun/TypeScript package**, with separate host/connector composition boundaries. Do not turn the module directories into workspace packages or deployable services.
+One private Bun/TypeScript package; separate host/connector composition boundaries, not workspace packages or independent microservices.
 
 ```text
 src/
-  cli.ts                         strict role/config argument parser; no executable dispatch
-  app/
-    host.ts                      concrete loopback gateway start/close
-    connector.ts                 connector application/session contracts
-  bridge/
-    model.ts                     registration, assignment, route identity
-    ports.ts                     catalog, CAS repository and binding leases/controller
-    policy.ts                    owner-only access and revision/generation checks
-  config/
-    endpoints.ts                 shared role-independent URL policy
-    host.ts                      strict host config and route limits
-    connector.ts                 validated locally approved connector config
+  cli.ts                         role/config parser, no executable dispatch
+  app/                           gateway composition; connector session contract
+  bridge/                        registration, owner policy, revisions and binding ports
+  config/                        role config and URL policy
   identity/
-    credentials.ts               verified principal/credential and verifier contracts
-  gateway/
-    policy.ts                    current credential + binding -> transport grant
-    server.ts                    real registry-backed MCP dispatch
-  transport/
-    bridge-proxy.ts              single existing streaming/cancellation implementation
+    credentials.ts               lease/verifier port
+    records.ts                   immutable policy and issuer-qualified principals
+    authority.ts                 pinned issuer evidence + current policy/revocation
+  gateway/                       registry-backed dispatch and lease adaptation
+  transport/bridge-proxy.ts       fixed-upstream streaming/cancellation
   connector/
-    enrollment.ts                enrollment/assignment HTTP client contract
-  tunnel/
-    contracts.ts                 verified frp admission and host tunnel boundaries
-  runtime/
-    contracts.ts                 verified native asset/process/readiness ownership
+    enrollment.ts                implemented HTTP client port, no fake assignment endpoint
+    enrollment-records.ts        operation/issuer-client schemas and repository port
+    issuer.ts                    protected OIDC registration/management adapter
+    enrollment-service.ts        owner grant, one-use redemption, renewal/revocation
+    enrollment-server.ts         bounded bearer-only loopback HTTP API
+    client.ts                    local consent, enrollment and renewal
+  tunnel/                        native frp admission policy/private HTTP hooks
+  runtime/contracts.ts           native asset/process/readiness ownership ports
   storage/
-    contracts.ts                 host/connector persistence lifetimes
-    host-store.ts                real version-1 SQLite bridge metadata adapter
-  secrets/
-    store.ts                     protected-secret store port
-  wire/
-    contracts.ts                 strict version-1 management/enrollment DTO schemas
-  ui/
-    api.ts                       browser management API contract, not a console
-test/
-  bridge-proxy.test.ts
-  gateway.test.ts
-  host-store.test.ts
-  module-contracts.test.ts
+    contracts.ts                 persistence lifetimes
+    host-store.ts                SQLite bridge metadata
+    credential-store.ts          version-2 credentials + enrollment catalog
+    enrollments.ts               same-transaction registration state machine
+    connector-store.ts           config/credential as one encrypted CAS entry
+  secrets/                       vault, private filesystem and key workers
+  wire/contracts.ts              strict version-1 DTOs and safe bundle decoder
+  ui/api.ts                      browser API contract, not a console
+test/                            isolated contract/security/recovery regressions
 scripts/
-  verify-public-tunnel.ts         explicit synthetic public transport check
-  verify-host-store.ts            real isolated multi-process persistence/CAS check
+  verify-enrollment.ts            actual issuer, concurrent processes, vault/restart/renewal
+  verify-credential-authority.ts  gateway and independent revocation/restart
+  verify-frp-admission.ts         native OIDC/admission compatibility
+  verify-vault.ts                 process/crash/ACL/independent age checks
+  verify-identity-compatibility.ts maintained token-format compatibility
+  verify-public-tunnel.ts         explicit synthetic public transport proof
+  verify-host-store.ts            multi-process persistence/CAS
+  fixtures/                      development-only maintained Node issuers
 ```
 
-Contracts are interfaces/types or runtime schemas, not no-op service implementations. Native adapters, persistent stores and identity providers have no permissive defaults. A `ports.ts` contains only bridge-owned external capabilities; serialized wire schemas contain no runtime handles. Do not add a service locator, generic message bus, global interfaces dump or empty future modules.
-
-The proxy was moved once to `src/transport/bridge-proxy.ts`; every existing test/script caller was migrated and the old path removed without a shim. The actual gateway now composes that implementation.
+Ports/schemas are not fake service implementations. No permissive provider defaults, service locator or generic bus. Wire DTOs contain no runtime handles. Connector metadata reads omit secrets; closing its adapter does not close the caller-owned vault.
 
 ## Responsibilities and dependency rules
 
@@ -106,7 +100,7 @@ Composition roots import concrete adapters. The bridge domain depends on its own
 
 The request hot path is: public route lookup -> credential verification -> bridge policy/current binding check -> fixed-target proxy. It must not spawn a process, allocate a forwarding lease, import a schema, or perform an enrollment exchange. No cache is required initially; any later cache must be keyed/invalidateable by policy and binding generation, not by an untrusted session ID.
 
-The user-facing owner console may be published at `axbridge.axsdk.ai` only after its browser authentication, policy and CSRF protections are ready. This is different from private engine administration, enrollment bootstrap and frp callback listeners, which are never added to public ingress. Localhost alone is not authentication. Initial setup stays loopback-only; neither the CLI nor a fresh config silently creates public routes.
+The owner console may be published at `axbridge.axsdk.ai` only after browser authentication/policy/CSRF review. Initial vault/identity bootstrap, engine administration and frp callback listeners stay private. Authenticated owner management and capability-authenticated connector redemption are different: they may receive explicit HTTPS ingress after application composition/review, never an automatic public route from a fresh config. Localhost alone is not authentication; this slice only starts isolated loopback listeners.
 
 The current shared cloudflared Windows service is not owned by axbridge. A future managed-ingress mode needs an explicitly provisioned application-owned tunnel/credential. Existing external ingress may be observed and used as configured, but axbridge must not terminate, replace or reconfigure unrelated services to satisfy the one-command goal.
 
@@ -243,7 +237,7 @@ The absolute application-owned directory contains `key.age` (passphrase-encrypte
 
 Encryption is the standard age format through pinned age-encryption 0.3.1 (BSD-3-Clause), not custom cryptography. Key wrapping/unlocking runs in disposable worker threads, serialized process-wide with a 30-second deadline. The library supplies randomness, KDF/salt, file encryption and verification. Its maximum accepted scrypt work factor is 20. Actual standalone measurements on Windows/Bun 1.4.2: default encryption 526 ms/323344 KiB peak RSS; combined default encrypt/decrypt process peaked at 587048 KiB; factor-20 encryption 2112 ms/1103572 KiB. These are observations, not portable resource guarantees; deployment needs memory for the worst accepted KDF. Data mutations do not repeat the KDF.
 
-Bounds: 4096 UTF-8 bytes per passphrase, 256 characters per reference, 2560 UTF-8 bytes per nonempty secret, 1024 entries, 1 MiB serialized plaintext, bounded ciphertext/key-file sizes and 32 queued operations per vault. No input trimming/normalization. All mutations use validated candidate snapshots and serialized operations; reads cannot observe partial updates. Identical set and absent delete do not rewrite data.
+Bounds: 4096 UTF-8 bytes per passphrase, 256 characters per reference, 64 KiB per secret (raised for OAuth/config bundles), 1024 entries, 1 MiB serialized plaintext, bounded ciphertext/key files and 32 queued operations per vault. No trimming/normalization. Validated mutations serialize; `compareAndSet` atomically creates/replaces a connector registration and rejects stale snapshots. Identical set and absent delete do not rewrite data.
 
 The SQLite `BEGIN IMMEDIATE` writer lock is held for the open vault lifetime. A second process fails before unlocking; there is no PID/TTL lock stealing or lock-file unlink. SQLite crash cleanup releases the lock. The lock database refuses unrelated/unsupported schemas. Cross-process contention and forced-owner termination were exercised, not inferred.
 
@@ -293,9 +287,39 @@ Defaults: 500 ms active-record sweep, 1024 live credential+expiry signals and 32
 
 Catalog identity/policy is create-only and revocation is irreversible through this API. Restoring or maliciously editing an old database is not protected by an independent anti-rollback anchor; the application must protect its state directory, as with HostStore. A caller cannot safely change grants by editing rows. This slice does not authorize model-provided owner IDs, add a public credential-management route, select/provision a production identity account, implement browser sessions or wire host startup/vault unlock. Enrollment follows this authority slice.
 
-The catalog currently binds a concrete token jti, not an automatically refreshed OAuth grant. A refreshed token with a new jti is denied until a trusted issuer/enrollment path explicitly registers new metadata; native credential replacement also needs reviewed reservation/session rebinding. Automatic refresh/rotation is not implemented or silently authorized by matching a subject alone.
+The verifier still requires a registered jti. Connector renewal now inspects issuer evidence, matches an active stable enrolled client/subject/owner/bridge grant, and atomically registers the new jti while revoking the old one. Subject matching alone never authorizes renewal; revoked grants/jtis cannot be revived. Other OAuth grant types and native reservation/control rebinding remain separate.
 
 All new runtime proof used Windows x64/Bun 1.4.2, temporary databases, synthetic identities and loopback apps on one PC. No new Cloudflare/public HTTPS, cross-PC NAT, hosted Claude/Codex, macOS/Linux authority runtime or full native lifecycle proof was performed. Native raw-flow cleanup still depends on heartbeat/control termination. Earlier transparent-public-cancellation limitations remain unchanged. Fixtures, native processes and downloaded test engines were cleaned up.
 
 Documentation evidence: Context7 served jose v6.2.13 as the closest indexed version to installed 6.2.19; the installed public JWKS/custom-fetch types were also inspected.
+
+## Connector enrollment
+
+Implemented registered-not-ready path through maintained openid-client 6.9.1 (runtime dependency): protected DCR/RFC7591, Client Credentials, discovery and RFC7592 management. The compatible profile requires same-origin HTTPS endpoints, management tokens and scoped at+jwt tokens with stable client_id/subject, unique jti and exact connector audience. Initial/management tokens live only in the host vault. Node oidc-provider 9.15.1 is a development-only proof issuer; no production account is provisioned. Unsupported profiles fail, never fall back.
+
+Owner management calls require the existing real agent verifier, bridge:manage capability, bridge scope and exact bridge owner. Only request correlation ID, bridge ID and a bounded TTL are accepted; no owner, connector ID, issuer, destination or credential definition is caller-selectable. Reject browser Origin/cookie authentication for this initial bearer-only API. Public redeem accepts an explicit one-use capability token, never in a URL, and does not accept a local destination.
+
+Provisioning starts with a durable operation/connector-slot reservation before external effects. Provider client metadata is recorded durably and management material protected as soon as returned. Unknown external outcomes become indeterminate, not successful and not blindly retried. The token is generated from 32 random bytes and only its SHA-256 hash is persisted. An issued invitation binds creator credential/expiry, issuer-qualified owner, bridge revision, host connector slot, grant deadline, public issuer client metadata and encrypted bundle reference. Redeem rechecks creator/bridge state after secret reads, then atomically consumes the invitation and registers the connector credential in the same credential SQLite database. Schema migration preserves existing version-1 credentials. Concurrent/repeated redemption has exactly one winner, including across process restart. No raw invitation/client secret/JWT is stored in metadata.
+
+Connector registrations bind stable provider client ID/subject and owner/bridge to the current registered JWT. Fresh JWT inspection is evidence only, not authorization: renewal also requires the active durable connector registration, matching client/issuer/audience and nonrevoked current catalog policy, and is bounded by its grant deadline. New jti registration, old-token revocation and current-pointer replacement are atomic. Previously revoked jtis and revoked connector grants cannot be revived. Native reservation/control rebinding follows later; renewal returns registered, never ready.
+
+The connector validates an explicit approved loopback endpoint before any HTTP request. Server responses cannot change it. Store configuration and its secret bundle as one encrypted vault entry using a compare-and-set operation, preventing dangling references or local concurrent overwrite. Vault per-value capacity becomes 64 KiB for bounded OAuth/config bundles; aggregate 1 MiB and queue limits remain. Metadata returned by ConnectorStore never contains secrets. Failed local persistence attempts authenticated self-abandon; uncertain cleanup is reported, never claimed successful. Enrollment response loss requires owner reconciliation/revocation, not a second successful redeem.
+
+Implement owner status/revocation and connector self-abandon. Local connector revocation atomically revokes catalog access before upstream client cleanup; provider cleanup status is explicit and does not undo local revocation. A revoked slot may be explicitly reenrolled; older provider clients cannot match the new active registration. Do not infer a ready binding, allocate forwarding ports or implement fake connect/assignment methods.
+
+The new test first failed because implementation modules were absent, not because all behavioral assertions ran red. Real-catalog/service regressions went green, followed by full regressions and the actual protected issuer/vault/process proof below.
+
+### Enrollment observations and operational limits
+
+The maintained issuer ran as Node PID 23116; unprotected registration was denied. Independent Bun processes 36848/70176 raced one invitation and exactly one committed. Owner cleanup actually deleted that issuer client. Proper enrollment preserved the approved loopback URL and atomically persisted its credential/config. Independent process 74648 reopened the vault, obtained/registered a fresh JWT and revoked the old token. Host/API/catalog/vault restart retained spent-token denial and approved credentials. Owner revocation invalidated the signal, rejected an already-issued fresh token and prevented further provider issuance after real client deletion.
+
+The real provider then created a client and dropped its registration response. The host recorded indeterminate, refused replay of the request ID and did not claim success. The provider creation counter advanced once. Owner local revocation succeeded while issuer cleanup correctly remained unknown. A process crash may leave provisioning pending: owners must inspect/reconcile/revoke it, not assume automatic resumption. Lost redeem responses likewise require owner reconciliation; spent tokens never redeliver client secrets.
+
+Schema version 2 migrates version-1 credential grants/revocations without reset. Ticket consumption, credential insertion, renewal pointer updates and old-token revocation share one immediate SQLite transaction. Only capability hashes, references and public policy/client metadata are stored there. Connector config/secrets are one encrypted CAS value. The verifier found no raw invite/JWT/client secret/passphrase in its own synthetic artifacts.
+
+Full regression run: 83 passed, 1 failed and 1 POSIX-only skip across 85 cases. The failure exposed `enrollmentToken` incorrectly used for the existing client request DTO's `token`; the mapping was fixed without changing the DTO. The failing case passed in a targeted rerun (1 pass/4 assertions), TypeScript passed and the complete real verifier passed on the final concrete client. The other 83 already-passing cases were not rerun just to print a clean total: 84 distinct cases passed across those runs, not a claimed second full-suite run.
+
+Failed local registration persistence attempts authenticated self-abandon and reports revoked/unknown explicitly. Provider cleanup status and local-secret cleanup are distinct; revocation commits before external cleanup. Renewal persistence conflicts reject without silent overwrite or application-write replay. Interrupted/provisioning, failed, expired or indeterminate operations never imply tunnel readiness.
+
+Bearer-only owner APIs reject browser Origin/cookies and require manage scope, bridge scope and owner mapping. Capabilities travel in Authorization, not URLs/body; no local endpoint goes to the host. Bounds, timeouts and redirect restrictions apply. The proof was Windows/Bun with a maintained Node issuer and synthetic loopback fixtures only; localhost:5555 was consent metadata and was neither contacted nor published. Temporary state/processes were removed. Public TLS/account setup, cross-PC/hosted clients, browser/opaque-token enrollment, packaged unlock/launcher and native binding/start/rebind remain unverified. Provider client-secret rotation is not implemented; its expiry/rejection is an explicit renewal failure, not permission to mint a substitute.
 

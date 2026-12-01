@@ -1,5 +1,6 @@
 import * as z from 'zod/v4';
 import { isBridgeId } from '../bridge/model';
+import { isCredentialIssuer } from '../identity/records';
 
 export const WIRE_VERSION = 1;
 const bridgeId = z.string().refine(isBridgeId);
@@ -28,9 +29,15 @@ export const EnrollmentRequestSchema = z.object({
   version: z.literal(WIRE_VERSION), token: z.string().min(1).max(4096),
 }).strict();
 
+export const ConnectorCredentialSchema = z.object({
+  version: z.literal(1), credentialId: z.string().min(1).max(256),
+  accessToken: z.string().min(1).max(16384), expiresAt: z.number().int().positive(),
+  issuer: z.string().max(2048).refine(isCredentialIssuer), resource: z.string().min(1).max(2048),
+  clientId: z.string().min(1).max(512), clientSecret: z.string().min(1).max(4096),
+}).strict().refine(value => Buffer.byteLength(JSON.stringify(value), 'utf8') <= 32768, 'Credential bundle too large');
 export const EnrollmentResultSchema = z.object({
   version: z.literal(WIRE_VERSION), bridgeId, connectorId: z.string().min(1).max(128),
-  credential: z.string().min(1).max(4096), expiresAt: z.number().int().positive(),
+  credential: z.string().min(1).max(32768), expiresAt: z.number().int().positive(), connection: z.literal('registered'),
 }).strict();
 
 /** Issued by the host after connector authentication, not proof of readiness by itself. */
@@ -44,4 +51,11 @@ export type BridgeView = z.infer<typeof BridgeViewSchema>;
 export type OperationReceipt = z.infer<typeof OperationReceiptSchema>;
 export type EnrollmentRequest = z.infer<typeof EnrollmentRequestSchema>;
 export type EnrollmentResult = z.infer<typeof EnrollmentResultSchema>;
+export type ConnectorCredential = z.infer<typeof ConnectorCredentialSchema>;
 export type BindingAssignmentMessage = z.infer<typeof BindingAssignmentSchema>;
+
+/** Never include decrypted credentials in JSON/schema exception messages. */
+export function parseConnectorCredential(text: string): ConnectorCredential {
+  try { return ConnectorCredentialSchema.parse(JSON.parse(text)); }
+  catch { throw new Error('Invalid connector credential bundle'); }
+}

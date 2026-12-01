@@ -9,6 +9,8 @@ import { keyOperation } from './vault-key';
 export { VaultCommitIndeterminateError } from './vault-files';
 export interface VaultOptions { readonly directory: string; readonly passphrase: string }
 export interface Vault extends SecretStore {
+  /** Atomic local registration/update; null means the reference must not exist. */
+  compareAndSet(reference: string, expected: string | null, value: string): Promise<boolean>;
   changePassphrase(passphrase: string): Promise<void>;
   /** Creates a new private encrypted snapshot directory; never overwrites a destination. */
   backup(directory: string): Promise<void>;
@@ -28,7 +30,7 @@ function reference(value: string) {
   if (typeof value !== 'string' || !value || value.includes('\0') || value.length > 256) throw new TypeError('Invalid secret reference');
 }
 function secret(value: string) {
-  if (typeof value !== 'string' || !value || value.includes('\0') || Buffer.byteLength(value, 'utf8') > 2560) throw new TypeError('Invalid secret value');
+  if (typeof value !== 'string' || !value || value.includes('\0') || Buffer.byteLength(value, 'utf8') > 65536) throw new TypeError('Invalid secret value');
 }
 function serialize(snapshot: Snapshot) {
   if (snapshot.entries.length > 1024 || !Number.isSafeInteger(snapshot.revision)) throw new RangeError('Vault capacity/revision exceeded');
@@ -94,6 +96,13 @@ function unlocked(directory: string, db: Database, initialIdentity: string, init
   }
   return {
     async get(key) { reference(key); return enqueue(async () => entries.get(key) ?? null); },
+    async compareAndSet(key, expected, value) {
+      reference(key); secret(value); if (expected !== null) secret(expected);
+      return enqueue(async () => {
+        if ((entries.get(key) ?? null) !== expected) return false;
+        const candidate = new Map(entries); candidate.set(key, value); await commit(candidate); return true;
+      });
+    },
     async set(key, value) {
       reference(key); secret(value);
       return enqueue(async () => {

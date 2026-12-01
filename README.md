@@ -4,7 +4,7 @@ Publish local applications through an authenticated gateway and an outbound conn
 
 ## Module structure and contracts
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and implementation gates. Durable host metadata, an internal encrypted vault, scoped frp admission and JWT credential policy/revocation are implemented. Production issuer provisioning, browser login, connector enrollment/registration, native supervision and console remain integration work.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. Durable metadata, vault, JWT policy/revocation, frp admission and protected connector enrollment/renewal are implemented. Production issuer account setup, browser login, native binding/supervision and console remain integration work.
 
 ### Internal encrypted vault
 
@@ -18,15 +18,34 @@ Callers supply unlock material. Hidden-prompt/FD startup and the runnable host/c
 
 `openCredentialStore` stores host-assigned IDs, trusted token issuer/subject/jti, issuer-qualified owner mapping, purpose/audience, scoped capabilities/bridges, expiry and sticky revocation. It stores no bearer tokens or signing keys. Identity/policy is immutable; a revoked ID/token tuple cannot be reused. This is a host-library API, not a public registration endpoint.
 
-The binding is per token jti: a newly refreshed token is not automatically authorized. Trusted issuance/enrollment and connector rebinding must explicitly handle replacement; generic OAuth refresh support is not claimed.
+The ordinary verifier remains bound to a registered jti. Enrolled connectors explicitly renew through their active stable issuer-client grant: new JWT registration and old-token revocation are atomic. Subject matching or an arbitrary refreshed token is insufficient. Native reservation/control rebinding is separate.
 
 `createCredentialAuthority` implements the existing `CredentialVerifier` for agent/connector JWT access tokens. It pins issuer, JWKS URL, purpose audience, asymmetric algorithms and `at+jwt`; verifies the signature/claims; then reads current catalog policy. Token owner/bridge hints cannot grant rights and token scopes only narrow catalog rights. HTTPS is mandatory except explicit literal-loopback fixtures; JWKS redirects, oversized data and unbounded work are rejected. Browser sessions and opaque tokens are not accepted by this verifier.
 
 Local `authority.revoke(id)` commits before aborting its live signals. A configurable bounded sweep observes external catalog changes and expiry; authority close/store failure invalidates live access. The gateway consumes these signals to stop owned requests; native frp uses its existing callback/heartbeat cleanup. Changing a database flag alone does not promise instantaneous raw-stream termination.
 
+### Owner-authorized connector enrollment
+
+`createEnrollmentService` / `createEnrollmentServer` implement owner bearer authorization, short-lived one-use invitations, registered-not-ready redemption, status, revocation, self-abandon and reviewed JWT renewal. Owner/connector/issuer/destination cannot be chosen by the request. `createOidcConnectorIssuer` uses maintained protected OIDC DCR + Client Credentials and actual client-management DELETE, not a new OAuth server.
+
+`enrollConnector` requires approved loopback consent before HTTP. `createConnectorStore` saves config and credentials as one encrypted vault CAS entry; metadata reads omit secrets. `renewConnector` uses the persisted provider client secret, registers its fresh token and saves the new bundle. The host never receives/selects the local endpoint. Native readiness is not implied.
+
+The reviewed issuer profile requires protected registration, management tokens, same-origin HTTPS endpoints and JWT client_id/jti. Bootstrap references an initial-registration token in the host vault. No provider account/public route is automatically configured; browser Origin/cookies are not supported by this bearer-only API.
+
+| HTTP route | Required authorization | JSON body |
+| --- | --- | --- |
+| `POST /enrollments` | Owner agent, bridge:manage | `version:1`, requestId UUID, bridgeId, ttlSeconds |
+| `GET /enrollments/:operationId` | Same bridge owner | None |
+| `POST /enrollments/:operationId/revoke` | Same bridge owner | `version:1` |
+| `POST /enrollments/redeem` | `Enrollment <capability>` header | `version:1` |
+| `POST /connectors/renew` | Fresh issuer JWT of the active enrolled client | `version:1` |
+| `POST /connectors/abandon` | Current registered connector JWT | `version:1` |
+
+TTL is 1–600 seconds and clipped to creator/token expiry; the delegated connector grant lasts at most 24 hours from creation and renewal does not extend it. The low-level client port uses `{version:1, token}` internally; `enrollConnector` accepts `enrollmentToken` and handles that mapping. Never place either credential in URLs or command arguments.
+
 ## Implemented boundary
 
-`src/transport/bridge-proxy.ts` implements the fixed-upstream streaming endpoint using `node:http` and `httpxy` 0.5.6. `src/app/host.ts` now composes the registry-backed gateway with required identity/binding providers. No production identity provider, console, enrollment service or native process implementation is supplied.
+`src/transport/bridge-proxy.ts` implements fixed-upstream streaming with node:http/httpxy 0.5.6. `src/app/host.ts` composes it with required identity/binding providers. Enrollment is a separate loopback component until final application composition; no production account, console or native supervisor is silently supplied.
 
 The registration fixes the public origin, endpoint path and literal-loopback upstream URL. The caller must supply a real credential verifier and explicit concurrency, body and total-duration limits. A grant carries an authority-owned `credentialId`, an expiry timestamp and an authority-owned revocation signal. Credential IDs must uniquely identify credentials, not model-provided actor labels.
 
@@ -76,6 +95,8 @@ Environment observed: Windows x64, Bun 1.4.2, frp 0.72.0, cloudflared 2026.6.1, 
 | Current affected credential/gateway/admission regressions | 30 passed, 0 failed; 145 assertions |
 | Real authority gateway/process proof | Zero forbidden upstream contacts; local/external revocation, expiry, store loss and fresh-process revoked-token denial passed |
 | Actual local frps/frpc OIDC/WS admission | Two owner bindings; invalid JWT, scope/port/type/group spoofing, work-token substitution, stale generation, expiry, revocation and hook outage rejected |
+| Enrollment regression evidence | Full run: 83 pass/1 failure/1 POSIX skip; DTO mapping fixed, targeted 1 pass/4 assertions; typecheck passed |
+| Actual protected enrollment proof | Independent single redemption, vault reopen/renewal, host restart, real issuer deletion, lost-response indeterminate/no-replay passed |
 | Internal vault contracts | Reopen, serialization, rotation/backup, bounds, corruption, duplicate/future/mixed payload denial and close behavior passed |
 | Actual vault processes and independent format | Lock contention/owner kill, crash/IO fault boundaries, private ACL rejection, encrypted-artifact checks and bidirectional Go age 1.3.2 interoperability passed |
 | Maintained OAuth components | Bun client + Node issuer: discovery, JWT verification, opaque token introspection/revocation and invalid credential/resource/audience/signature rejection passed |
@@ -122,6 +143,19 @@ Important observed limits: oidc-provider warns that Bun is unsupported, so the f
 
 These are component choices/compatibility evidence, not a selected cloud vendor or deployed authentication service. JWT credential verification and durable policy/revocation are implemented; production issuer provisioning, browser authorization-code/PKCE callbacks, opaque-token policy integration and hosted-client compatibility remain unverified. No gateway authentication is bypassed to run the probes.
 
+### Reproduce connector enrollment
+
+Requires Bun and supported Node.js for the isolated maintained issuer:
+
+```sh
+bun test test/enrollment.test.ts
+bun scripts/verify-enrollment.ts
+```
+
+Only synthetic clients/vaults/catalogs are created and removed. Production requires HTTPS; HTTP is explicitly limited to loopback fixtures. Success is `connection: registered`, never `ready`. The complete verifier passed on the final client after the request DTO mapping fix; no second clean full-suite run is claimed.
+
+Uncertain external issuance is not blindly retried. The owner inspects/revokes using its request ID; unknown issuer cleanup stays unknown. Local persistence failure attempts self-abandon and reports its outcome. Client-secret rotation, browser/opaque-token enrollment, public/cross-PC and native startup/rebinding remain separate.
+
 ### Reproduce durable credential enforcement
 
 ```sh
@@ -158,4 +192,4 @@ Omit `--only` to exercise all scenarios, including the known failing transparent
 
 ## Remaining platform design
 
-The intended distribution remains one platform-specific Bun executable supervising native frp/cloudflared processes. Packaging, administrator console, persistent credential authority, connector installation/enrollment and actual cross-PC NAT behavior are not implemented or verified here. Scoped frps admission now has a concrete adapter and isolated native proof; production provider integration, confirmed binding activation and lifecycle orchestration remain unimplemented. Host metadata persistence is not production authentication. General web apps still need a separate review of origin isolation, cookies, redirects and assets.
+The intended distribution is one platform-specific Bun executable supervising frp/cloudflared. Vault, durable authority, protected enrollment/renewal and native admission are implemented components, not a packaged/deployed publishing product. Production account setup, UI, installation/unlock/launcher UX, confirmed native bindings/supervision, cross-PC NAT and hosted clients remain unverified. General web apps still need origin/cookie/redirect/asset review.
