@@ -3,9 +3,11 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Subprocess } from 'bun';
-import { errors, exportJWK, generateKeyPair, jwtVerify, SignJWT } from 'jose';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import type { BridgeRegistration } from '../src/bridge/model';
-import type { CredentialLease, CredentialVerifier } from '../src/identity/credentials';
+import { createCredentialAuthority } from '../src/identity/authority';
+import { credentialPrincipalId } from '../src/identity/records';
+import { openCredentialStore } from '../src/storage/credential-store';
 import { createFrpAdmission, frpProxyName, type FrpReservation } from '../src/tunnel/admission';
 import { FRP_HOOK_OPERATIONS, startFrpHookServer } from '../src/tunnel/frp-hook';
 
@@ -88,32 +90,31 @@ try {
   issuer = `http://127.0.0.1:${discovery.port}`;
   closers.push(async () => { await discovery.stop(true); });
   const records = new Map([
-    ['a', { owner: 'owner-a', subject: 'connector-a', bridge: 'alpha', revoked: new AbortController() }],
-    ['b', { owner: 'owner-b', subject: 'connector-b', bridge: 'beta', revoked: new AbortController() }],
-    ['expired-later', { owner: 'owner-a', subject: 'connector-a', bridge: 'alpha', revoked: new AbortController() }],
+    ['a', { owner: 'owner-a', subject: 'connector-a', bridge: 'alpha' }],
+    ['b', { owner: 'owner-b', subject: 'connector-b', bridge: 'beta' }],
+    ['expired-later', { owner: 'owner-a', subject: 'connector-a', bridge: 'alpha' }],
+    ['expired-now', { owner: 'owner-a', subject: 'connector-a', bridge: 'alpha' }],
   ]);
+  const store = openCredentialStore(join(directory, 'credentials.sqlite'));
+  const owner = (subject: string) => ({ issuer: 'https://owner.example', subject });
+  for (const [id, record] of records) store.register({ credentialId: id, issuer, subject: record.subject, tokenId: id,
+    owner: owner(record.owner), use: 'connector', audience: 'axbridge-native-test', capabilities: ['connector:connect'],
+    bridgeIds: [record.bridge], expiresAt: Date.now() + 600_000 });
+  closers.push(async () => { store.close(); });
   const mint = async (id: string, seconds = 120) => {
     const record = records.get(id)!;
-    const token = await new SignJWT({}).setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).setIssuer(issuer)
+    const token = await new SignJWT({ scope: 'connector:connect' }).setProtectedHeader({ alg: 'RS256', kid: jwk.kid, typ: 'at+jwt' }).setIssuer(issuer)
       .setAudience('axbridge-native-test').setSubject(record.subject).setJti(id).setIssuedAt()
       .setExpirationTime(Math.floor(Date.now() / 1000) + seconds).sign(keys.privateKey);
     tokens.set(id, token); await writeFile(join(directory, id + '.jwt'), token, { mode: 0o600 }); return token;
   };
   await mint('a'); await mint('b');
-  // Test-only authority: real JWT cryptographic/issuer/audience/expiry checks, followed by trusted scoped records.
-  const credentials: CredentialVerifier = { async verify(input): Promise<CredentialLease | null> {
-    if (input.use !== 'connector') return null;
-    try {
-      const { payload } = await jwtVerify(input.token, keys.publicKey, { issuer, audience: 'axbridge-native-test', algorithms: ['RS256'] });
-      const record = payload.jti ? records.get(payload.jti) : undefined;
-      if (!record || record.revoked.signal.aborted || payload.sub !== record.subject || typeof payload.exp !== 'number') return null;
-      return { credentialId: payload.jti!, principal: { id: record.owner }, use: 'connector', capabilities: ['connector:connect'],
-        bridgeIds: [record.bridge], revoked: record.revoked.signal, expiresAt: payload.exp * 1000 };
-    } catch (error) { if (error instanceof errors.JOSEError) return null; throw error; }
-  } };
+  const credentials = createCredentialAuthority({ store, allowLoopbackHttp: true, sweepIntervalMs: 50,
+    trust: [{ use: 'connector', issuer, audience: 'axbridge-native-test', jwksUrl: issuer + '/jwks', algorithms: ['RS256'] }] });
+  closers.push(async () => { credentials.close(); });
   const bridges = new Map<string, BridgeRegistration>([
-    ['alpha', { id: 'alpha', ownerId: 'owner-a', connectorId: 'connector-a', desiredState: 'published', revision: 1 }],
-    ['beta', { id: 'beta', ownerId: 'owner-b', connectorId: 'connector-b', desiredState: 'published', revision: 1 }],
+    ['alpha', { id: 'alpha', ownerId: credentialPrincipalId(owner('owner-a')), connectorId: 'connector-a', desiredState: 'published', revision: 1 }],
+    ['beta', { id: 'beta', ownerId: credentialPrincipalId(owner('owner-b')), connectorId: 'connector-b', desiredState: 'published', revision: 1 }],
   ]);
   const reservations = new Map<string, FrpReservation>([
     ['alpha', { credentialId: 'a', assignment: { bridgeId: 'alpha', connectorId: 'connector-a', bridgeRevision: 1, generation: 1, forwardPort: alphaPort }, invalidated: new AbortController().signal }],
@@ -161,7 +162,7 @@ try {
     parts[2] = (parts[2][0] === 'A' ? 'B' : 'A') + parts[2].slice(1);
     tokens.set('invalid', parts.join('.'));
     await writeFile(join(directory, 'invalid.jwt'), tokens.get('invalid')!, { mode: 0o600 });
-    records.set('expired-now', { ...records.get('a')!, revoked: new AbortController() });
+    // This expired JWT has a registered immutable catalog record; it is not merely unknown.
     await mint('expired-now', -5);
     for (const credential of ['invalid', 'expired-now']) {
       const before = hook.decisionCount('Login', false), rejected = await client('alpha', credential);
@@ -243,7 +244,7 @@ try {
   });
   await stage('revocation', async () => {
     await stopAlpha(); await readyAlpha('a', 1); const end = await heldFlow();
-    records.get('a')!.revoked.abort();
+    credentials.revoke('a');
     assert(await end(), 'revoked native control did not close active flow'); await denyData('alpha'); await read('beta');
   });
   await stage('hook-outage', async () => {

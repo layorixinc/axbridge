@@ -4,7 +4,7 @@ Publish local applications through an authenticated gateway and an outbound conn
 
 ## Module structure and contracts
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and implementation gates. Host metadata has a real SQLite adapter, frp admission has a private scoped HTTP hook, and secrets use an internal encrypted vault with no OS keychain dependency. Production identity/connector persistence, native process supervision and console still require concrete implementations.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and implementation gates. Durable host metadata, an internal encrypted vault, scoped frp admission and JWT credential policy/revocation are implemented. Production issuer provisioning, browser login, connector enrollment/registration, native supervision and console remain integration work.
 
 ### Internal encrypted vault
 
@@ -13,6 +13,16 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and implementation g
 Wrong unlock material, malformed/mixed/future payloads and unsafe filesystem permissions fail closed. Writes replace encrypted files atomically; uncertain replacement faults the vault instead of guessing or replaying. Password changes rewrap the identity only; encrypted backup creates a separate new private directory. Values, file sizes and operation queues are bounded.
 
 Callers supply unlock material. Hidden-prompt/FD startup and the runnable host/connector CLI are not implemented by this storage API. Secure unattended startup needs external unlock-material injection; do not save a plaintext key beside the vault. Lost-passphrase and valid-old-backup rollback limits remain. The native keyring backend and dependency have been removed without inspecting/migrating existing credentials.
+
+### Durable credential verification and revocation
+
+`openCredentialStore` stores host-assigned IDs, trusted token issuer/subject/jti, issuer-qualified owner mapping, purpose/audience, scoped capabilities/bridges, expiry and sticky revocation. It stores no bearer tokens or signing keys. Identity/policy is immutable; a revoked ID/token tuple cannot be reused. This is a host-library API, not a public registration endpoint.
+
+The binding is per token jti: a newly refreshed token is not automatically authorized. Trusted issuance/enrollment and connector rebinding must explicitly handle replacement; generic OAuth refresh support is not claimed.
+
+`createCredentialAuthority` implements the existing `CredentialVerifier` for agent/connector JWT access tokens. It pins issuer, JWKS URL, purpose audience, asymmetric algorithms and `at+jwt`; verifies the signature/claims; then reads current catalog policy. Token owner/bridge hints cannot grant rights and token scopes only narrow catalog rights. HTTPS is mandatory except explicit literal-loopback fixtures; JWKS redirects, oversized data and unbounded work are rejected. Browser sessions and opaque tokens are not accepted by this verifier.
+
+Local `authority.revoke(id)` commits before aborting its live signals. A configurable bounded sweep observes external catalog changes and expiry; authority close/store failure invalidates live access. The gateway consumes these signals to stop owned requests; native frp uses its existing callback/heartbeat cleanup. Changing a database flag alone does not promise instantaneous raw-stream termination.
 
 ## Implemented boundary
 
@@ -59,10 +69,12 @@ Environment observed: Windows x64, Bun 1.4.2, frp 0.72.0, cloudflared 2026.6.1, 
 
 | Scenario | Observed result |
 | --- | --- |
-| Current full local regression suite | 61 passed, 1 POSIX-only skip on Windows, 0 failed; 233 assertions |
+| Previous vault-wide regression run | 61 passed, 1 POSIX-only skip on Windows; 233 assertions |
 | New real-database HostStore contract tests | 15 passed |
 | HostStore live separate-process persistence/CAS | Reopen passed; same revision produced 1 success/1 conflict and durable revision 2 |
 | New admission policy/private HTTP hook regressions | 13 passed |
+| Current affected credential/gateway/admission regressions | 30 passed, 0 failed; 145 assertions |
+| Real authority gateway/process proof | Zero forbidden upstream contacts; local/external revocation, expiry, store loss and fresh-process revoked-token denial passed |
 | Actual local frps/frpc OIDC/WS admission | Two owner bindings; invalid JWT, scope/port/type/group spoofing, work-token substitution, stale generation, expiry, revocation and hook outage rejected |
 | Internal vault contracts | Reopen, serialization, rotation/backup, bounds, corruption, duplicate/future/mixed payload denial and close behavior passed |
 | Actual vault processes and independent format | Lock contention/owner kill, crash/IO fault boundaries, private ACL rejection, encrypted-artifact checks and bidirectional Go age 1.3.2 interoperability passed |
@@ -108,7 +120,16 @@ Observed: Windows x64, Bun 1.4.2, Node 24.16.0, age-encryption 0.3.1, independen
 
 Important observed limits: oidc-provider warns that Bun is unsupported, so the fixture runs it under Node rather than hiding that warning. Its structured JWT access tokens cannot be introspected or revoked at the issuer endpoints (`unsupported_token_type`); both outcomes are explicitly checked and reported. The agent candidate therefore exercises opaque access tokens for issuer-managed revocation; the connector candidate exercises a resource-bound JWT. Connector JWT revocation still requires durable platform credential checks/invalidation, not signature validation alone. The issuer's development in-memory adapter warning is expected and must not be used in production.
 
-These are component choices/compatibility evidence, not a selected cloud vendor or running authentication service. Browser authorization-code/PKCE callbacks, durable CredentialVerifier/revocation integration, actual provider-to-frp composition and hosted clients remain unverified. No gateway authentication is bypassed to run the probe.
+These are component choices/compatibility evidence, not a selected cloud vendor or deployed authentication service. JWT credential verification and durable policy/revocation are implemented; production issuer provisioning, browser authorization-code/PKCE callbacks, opaque-token policy integration and hosted-client compatibility remain unverified. No gateway authentication is bypassed to run the probes.
+
+### Reproduce durable credential enforcement
+
+```sh
+bun test test/credential-authority.test.ts test/gateway.test.ts test/frp-admission.test.ts
+bun scripts/verify-credential-authority.ts
+```
+
+The live probe starts isolated signed-token/JWKS and app fixtures, uses real gateway streams and separate catalog-revocation/restart processes, and removes its temporary metadata. The native frp admission verifier below now uses the concrete durable authority as well. Neither probe configures a production issuer or changes existing private applications/infrastructure.
 
 ### Reproduce local native admission
 

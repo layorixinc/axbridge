@@ -1,0 +1,150 @@
+import * as z from 'zod/v4';
+import { createRemoteJWKSet, customFetch, decodeJwt, jwtVerify } from 'jose';
+import type { CredentialLease, CredentialVerifier, PresentedCredential } from './credentials';
+import { credentialPrincipalId, isCredentialIssuer, type CredentialCatalog, type CredentialRecord } from './records';
+
+const ruleSchema = z.object({ use: z.enum(['agent', 'connector']), issuer: z.string().max(2048).refine(isCredentialIssuer),
+  audience: z.string().min(1).max(2048), jwksUrl: z.string().max(2048).refine(isCredentialIssuer),
+  algorithms: z.array(z.enum(['RS256', 'PS256', 'ES256', 'EdDSA'])).min(1).max(4) }).strict();
+export type CredentialTrust = z.infer<typeof ruleSchema>;
+export interface CredentialAuthorityOptions {
+  readonly store: CredentialCatalog;
+  readonly trust: readonly CredentialTrust[];
+  /** Only literal loopback HTTP fixtures; never inferred from a token or request. */
+  readonly allowLoopbackHttp?: boolean;
+  readonly sweepIntervalMs?: number;
+  readonly maxLeases?: number;
+  readonly maxPendingVerifications?: number;
+}
+export interface CredentialAuthority extends CredentialVerifier {
+  revoke(credentialId: string): CredentialRecord | null;
+  close(): void;
+}
+const claimsSchema = z.object({ iss: z.string(), sub: z.string().min(1).max(512), jti: z.string().min(1).max(256),
+  aud: z.union([z.string(), z.array(z.string()).length(1)]), iat: z.number().int().nonnegative(),
+  exp: z.number().int().positive(), scope: z.string().min(1).max(4096) });
+
+function limit(value: number, maximum: number) {
+  if (!Number.isSafeInteger(value) || value <= 0 || value > maximum) throw new TypeError('Invalid credential authority limit');
+  return value;
+}
+async function boundedJwks(url: string, request: { headers: Headers; method: 'GET'; signal: AbortSignal }, shutdown: AbortSignal) {
+  const response = await fetch(url, { ...request, redirect: 'error', signal: AbortSignal.any([request.signal, shutdown]) });
+  if (response.status !== 200 || !response.body) { await response.body?.cancel(); throw new Error('JWKS unavailable'); }
+  const reader = response.body.getReader(), bytes = new Uint8Array(65536);
+  let offset = 0;
+  try {
+    while (true) {
+      const chunk = await reader.read(); if (chunk.done) break;
+      if (offset + chunk.value.length > bytes.length) throw new Error('JWKS exceeds size limit');
+      bytes.set(chunk.value, offset); offset += chunk.value.length;
+    }
+    const parsed = z.object({ keys: z.array(z.record(z.string(), z.unknown())).min(1).max(64) }).safeParse(JSON.parse(new TextDecoder().decode(bytes.subarray(0, offset))));
+    if (!parsed.success) throw new Error('Invalid JWKS');
+    return new Response(bytes.subarray(0, offset), { headers: { 'content-type': 'application/json' } });
+  } finally { await reader.cancel(); }
+}
+
+/** Verifies issuer evidence AND current host policy. It never issues credentials or grants anonymous access. */
+export function createCredentialAuthority(options: CredentialAuthorityOptions): CredentialAuthority {
+  const rules = z.array(ruleSchema).min(1).max(16).parse(options.trust);
+  const identities = new Set<string>(), audiences = new Set<string>();
+  const shutdown = new AbortController();
+  for (const rule of rules) {
+    const identity = JSON.stringify([rule.use, rule.issuer]), audience = JSON.stringify([rule.issuer, rule.audience]);
+    if (identities.has(identity) || audiences.has(audience)) throw new TypeError('Ambiguous credential trust purpose/audience');
+    identities.add(identity); audiences.add(audience);
+    for (const value of [rule.issuer, rule.jwksUrl]) if (new URL(value).protocol !== 'https:' && options.allowLoopbackHttp !== true) throw new TypeError('Credential trust requires HTTPS');
+  }
+  const sweepInterval = limit(options.sweepIntervalMs ?? 500, 60_000);
+  const maxLeases = limit(options.maxLeases ?? 1024, 65536);
+  const maxPending = limit(options.maxPendingVerifications ?? 32, 1024);
+  const resolvers = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
+  for (const rule of rules) if (!resolvers.has(rule.jwksUrl)) {
+    const url = new URL(rule.jwksUrl);
+    resolvers.set(rule.jwksUrl, createRemoteJWKSet(url, { timeoutDuration: 2000, cooldownDuration: 5000, cacheMaxAge: 60_000,
+      [customFetch]: (requested, request) => {
+        if (requested !== url.href) throw new Error('Unapproved JWKS destination');
+        return boundedJwks(requested, request, shutdown.signal);
+      },
+    }));
+  }
+  const groups = new Map<string, Map<number, AbortController>>();
+  let closed = false, pending = 0, leaseCount = 0;
+  function invalidate(credentialId: string) {
+    const group = groups.get(credentialId); if (!group) return;
+    groups.delete(credentialId); leaseCount -= group.size;
+    for (const controller of group.values()) controller.abort();
+  }
+  function invalidateAll() { for (const credentialId of groups.keys()) invalidate(credentialId); }
+  const timer = setInterval(() => {
+    try {
+      const now = Date.now();
+      for (const [credentialId, group] of groups) {
+        const record = options.store.get(credentialId);
+        if (!record || record.revokedAt !== null || record.expiresAt <= now) { invalidate(credentialId); continue; }
+        for (const [expiresAt, controller] of group) if (expiresAt <= now) {
+          group.delete(expiresAt); leaseCount--; controller.abort();
+        }
+        if (!group.size) groups.delete(credentialId);
+      }
+    } catch { invalidateAll(); }
+  }, sweepInterval);
+  timer.unref();
+  return {
+    async verify(presented: PresentedCredential): Promise<CredentialLease | null> {
+      if (closed || pending >= maxPending || presented.use === 'browser') return null;
+      let token: string;
+      if (presented.use === 'agent') {
+        if (typeof presented.authorization !== 'string') return null;
+        const match = /^Bearer ([^\s]+)$/i.exec(presented.authorization); if (!match) return null; token = match[1]!;
+      } else token = presented.token;
+      if (typeof token !== 'string' || !token || token.length > 16384) return null;
+      pending++;
+      try {
+        let claims: z.infer<typeof claimsSchema>;
+        try {
+          // Unverified iss selects only a preconfigured allowlisted rule. It never supplies a URL or permission.
+          const untrusted = decodeJwt(token);
+          const rule = rules.find(rule => rule.use === presented.use && rule.issuer === untrusted.iss);
+          if (!rule) return null;
+          const verified = await jwtVerify(token, resolvers.get(rule.jwksUrl)!, { issuer: rule.issuer, audience: rule.audience,
+            algorithms: rule.algorithms, typ: 'at+jwt', requiredClaims: ['sub', 'jti', 'iat', 'exp', 'scope'], clockTolerance: 0 });
+          const parsed = claimsSchema.safeParse(verified.payload); if (!parsed.success) return null; claims = parsed.data;
+          const audience = typeof claims.aud === 'string' ? claims.aud : claims.aud[0];
+          if (audience !== rule.audience || claims.iat > Math.floor(Date.now() / 1000) || claims.exp <= claims.iat) return null;
+        } catch { return null; }
+        if (closed) return null;
+        // This read deliberately happens after every asynchronous signature/key operation.
+        let record: CredentialRecord | null;
+        try { record = options.store.lookup(claims.iss, claims.sub, claims.jti); }
+        catch (error) { invalidateAll(); throw error; }
+        if (!record) return null;
+        if (record.revokedAt !== null) { invalidate(record.credentialId); return null; }
+        if (record.use !== presented.use) return null;
+        const audience = typeof claims.aud === 'string' ? claims.aud : claims.aud[0];
+        if (record.audience !== audience) return null;
+        const expiresAt = Math.min(record.expiresAt, claims.exp * 1000), now = Date.now();
+        if (!Number.isSafeInteger(expiresAt) || expiresAt <= now) { invalidate(record.credentialId); return null; }
+        const scopes = new Set(claims.scope.split(/\s+/));
+        const capabilities = record.capabilities.filter(capability => scopes.has(capability));
+        if (!capabilities.length) return null;
+        let group = groups.get(record.credentialId), controller = group?.get(expiresAt);
+        if (!controller) {
+          if (leaseCount >= maxLeases) return null;
+          controller = new AbortController();
+          if (!group) { group = new Map(); groups.set(record.credentialId, group); }
+          group.set(expiresAt, controller); leaseCount++;
+        }
+        return { credentialId: record.credentialId, principal: { id: credentialPrincipalId(record.owner) }, use: record.use,
+          capabilities, bridgeIds: [...record.bridgeIds], expiresAt, revoked: controller.signal };
+      } finally { pending--; }
+    },
+    revoke(credentialId) {
+      if (closed) throw new Error('Credential authority is closed');
+      try { const record = options.store.revoke(credentialId); invalidate(credentialId); return record; }
+      catch (error) { invalidateAll(); throw error; }
+    },
+    close() { if (!closed) { closed = true; clearInterval(timer); shutdown.abort(); invalidateAll(); } },
+  };
+}
