@@ -38,6 +38,8 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
   const assignment = ticket.assignment;
   if (assignment.bridgeId !== configuration.bridgeId || assignment.connectorId !== configuration.connectorId) throw new Error('Host assignment mismatch');
   let native: ManagedProcess | undefined, stopped: Promise<void> | undefined, monitor: Timer | undefined, checking = false;
+  const closed = Promise.withResolvers<void>();
+  void closed.promise.catch(() => {});
   const tokenFile = join(directory, `frpc-${crypto.randomUUID()}.jwt`), configFile = join(directory, `frpc-${crypto.randomUUID()}.json`);
   const target = new URL(configuration.localEndpoint); if (target.hostname === 'localhost') target.hostname = '127.0.0.1';
   const relay = createBridgeProxy({ publicOrigin: configuration.hostOrigin, publicPath: '/mcp', upstream: target.href,
@@ -70,6 +72,7 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
       // Revoked credentials may no longer authorize withdrawal. Host sweep owns quarantine cleanup.
       for (const path of [tokenFile, configFile]) { try { await unlink(path); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; } }
     })();
+    void stopped.then(closed.resolve, closed.reject);
     return stopped;
   };
   const aborted = () => { void stop(1000).catch(() => {}); };
@@ -93,7 +96,7 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
       const status = z.object({ ready: z.boolean() }).strict().parse(await boundedJson(await post('/bindings/status', { version: 1, ...assignment })));
       return status.ready;
     };
-    native = await options.supervisor.start(executable, ['-c', configFile], signal => until(confirmed, signal), lifetime.signal);
+    native = await options.supervisor.start(executable, ['-c', configFile], signal => until(confirmed, signal), lifetime.signal, [tokenFile, configFile]);
     const ready = native.ready;
     void native.exited.then(() => { void stop(1000).catch(() => {}); });
     void ready.then(() => {
@@ -103,7 +106,7 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
         void confirmed().then(ok => { if (!ok) aborted(); }, aborted).finally(() => { checking = false; });
       }, 500); monitor.unref();
     }, aborted);
-    return { assignment, ready, stop };
+    return { assignment, ready, closed: closed.promise, stop };
   } catch (error) { await stop(1000); throw error; }
 }
 

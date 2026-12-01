@@ -1,6 +1,6 @@
 # axbridge module architecture
 
-Status: owner-only gateway/streaming, durable metadata, encrypted vault, JWT authority, scoped frp admission, connector enrollment/renewal, owned native bindings and owner publication commands are implemented components. Enrollment/published intent do not imply ready; native status plus an authenticated relay probe does. Windows local management/native/restart proof passed. Production identity setup, browser login, public control composition, console and executable dispatch remain integration work, not a deployed product. No infrastructure changes are authorized by this document.
+Status: core owner-only publication, metadata/vault/JWT policy, enrollment/renewal and native binding components now compose into a runnable Windows/Bun development host and connector. Real independent CLI processes passed local HTTP MCP modern/legacy, management, renewal, restart and cleanup proof. Enrollment/published intent never implies ready. Production identity accounts, public HTTPS/WSS deployment, browser login/UI, other launcher platforms and shipping packaging remain integration work, not a deployed product. No infrastructure changes are authorized by this document.
 
 ## Evidence and reference structures
 
@@ -39,10 +39,12 @@ One private Bun/TypeScript package; separate host/connector composition boundari
 
 ```text
 src/
-  cli.ts                         role/config parser, no executable dispatch
-  app/                           gateway composition; connector session contract
+  main.ts                        actual development dispatcher; fail-closed Windows platform gate
+  cli.ts                         strict role/config/init/input-channel parser
+  cli/                           bounded stdin plus native no-echo console/keyboard input
+  app/                           host/connector runners, private fixed-route facade and state gates
   bridge/                        registration/policy/ports, publication service and journal contract
-  config/                        role config and URL policy
+  config/                        strict launcher/role config and URL/issuer/path policy
   identity/
     credentials.ts               lease/verifier port
     records.ts                   immutable policy and issuer-qualified principals
@@ -364,4 +366,30 @@ The enhanced native verifier exercised real bearer owner HTTP, signed JWT verifi
 After closing the original service/gateway/native/store, an independent Bun worker committed an accepted policy command then exited without completing it. A reopened database and reconstructed gateway/native/service preserved desired publication and creation receipts, marked the interrupted operation failed, returned that same failed receipt on replay and denied app access before reconnect. Generation recovery, connector loss and credential expiry also passed. Temporary processes/state and downloaded proof engines were removed.
 
 Use the publication service for live changes; low-level repository saves are not an active-stream revocation API. Accepted operations continue independently of the submitting HTTP response. Failed/interrupted receipts do not roll back committed desired state, and applied receipts never establish public availability. The single-worker lock coordinates this host composition, not separate distributed gateway processes. Journal capacity is bounded without eviction of idempotency records. Public HTTPS/account setup, browser/CSRF UI, second-PC/hosted clients, packaging and previously recorded POSIX/crash-artifact limits remain unverified.
+
+## Runnable development CLI contract
+
+Compose the existing components in a real development entry point, not a packaged release claim. This Windows-native CLI requires Bun and supplied pinned frp 0.72.0 assets; other launcher platforms fail closed until their forced-parent/artifact lifecycle is implemented and proved. Configuration is strict, owner-private and contains only public policy/paths/references. Native bytes/notices are read from protected absolute paths, verified against explicit hashes and copied to the existing private cache. No automatic downloads, firewall/DNS/service changes or fixture issuer fallback.
+
+Commands are `host|connector --config <path> [--init] [--secrets-stdin]`. Host init explicitly creates a new private state/vault, verifies an externally issued owner at+jwt against pinned trust, records a self-principal owner grant limited to configured bridge IDs, and protects the issuer registration token. An initialization marker is written last; missing/incomplete state never silently resets. Normal host launch only opens initialized state. Connector init requires an enrollment token and exact local-endpoint confirmation before redemption; normal launch cannot change the persisted approved host/destination. Vault passphrases, confirmation, owner/registration/enrollment tokens arrive through hidden terminal input or an explicitly selected bounded stdin JSON packet, never argv/environment/config/logs.
+
+Host launch composes stores, vault, authority, maintained issuer, enrollment, owner management, native bindings and gateway behind one loopback HTTP entry. Only explicit management/enrollment/binding/MCP paths route to fixed private components; engine hooks/admin remain unreachable. Preserve external Host/Origin and rebuild only the binding-control Host. No listener is called public-ready. Connector launch freshens the token even after initial enrollment, then connects; local setup can consume an issued token's lifetime. Later renewal stops/rebinds generations. Ready still requires the authenticated host probe. Unknown writes are never replayed.
+
+Structured stdout contains bounded status events, IDs, generations and nonsecret configured addresses only. Local `q` and native console Ctrl+C trigger the shared abort/cleanup path; generic OS signal handlers do not constitute a universal Windows graceful-signal guarantee. A bootstrap creates a breakaway lifetime-pipe guardian, which atomically assigns native children to a separate kill-on-close Job Object. On parent-only death, that guardian kills/waits and deletes only validated generated artifacts. The containing job must allow breakaway; forbidden breakaway fails closed. Stale artifacts block startup. Guardian/OS destruction and power-loss cleanup remain separate limits.
+
+Acceptance uses independently spawned actual CLI host/init/connector processes, a maintained isolated Node issuer, temporary private state and a synthetic real HTTP MCP server/client. Verify enrollment, initialize/list/read/write, statuses, renewal, restart, wrong passphrase/hash/config/duplicate launch, denied routes, orderly shutdown and forced-parent artifact cleanup. No real private app or production identity account is used.
+
+### Observed development CLI proof
+
+Implemented `src/main.ts`, private launcher schemas, explicit host/connector initialization, secure input, fixed public-to-private route composition, fresh-token startup, renewal/status and ordered cleanup. The launcher has no automatic issuer, native downloader, production credentials, cloudflared controller or deployed public endpoint. Native cache inputs and notices must be supplied/pinned by the operator.
+
+Red-first CLI tests initially failed on absent launcher modules. Consumer regressions also exposed three integration failures: buffered POST bodies could drain before proxy piping after async authorization; the default Windows helper lifetime did not survive parent death to delete artifacts; and the Windows facade closed all connections before requesting listener close. A deterministic buffered-upload regression first timed out, then passed after explicitly pausing before the counting listener/pipe. No extra buffering, write retry or security bypass was added. Native ownership now uses the explicit breakaway guardian, and listener shutdown uses the existing close-then-close-all convention.
+
+An initial short-lived enrollment token also aged during real vault/asset setup, causing renewal immediately at first MCP use. Every first native connection now freshens that token through the maintained issuer grant. Windows raw-mode terminal input failed with errno 1 in ConPTY; native intercepted console input replaced that path. Native helper readiness includes enabling its own Ctrl+C handling before showing prompts; the launcher does not rely on Bun raw mode.
+
+Observed validation: 20 focused CLI/native/HTTP-proxy tests passed with 69 assertions; final console-specific changes then passed 5 CLI cases with 27 assertions and final type checking. `bun run start --help` ran the actual entry point. Independent host init/run and connector init/run CLI processes exercised the maintained temporary Node issuer, private vault/stores, supplied frp 0.72.0 binaries and actual MCP server/client SDK 2.4.0. The proof passed explicit initialization with no listener, wrong passphrase/hash denial, duplicate-host denial, private-route rejection, modern connect/discovery/write, legacy initialize/read, anonymous denial, renewal to a newer generation, orderly connector stop, parent-only forced connector/host death with artifact removal, persisted desired publication but no stale ready after restart, reconnect/read without extra committed writes, unpublish and final listener cleanup. Sample fixture secrets were absent from captured CLI diagnostics.
+
+Separate real Windows ConPTY probes verified no-echo secret entry, exact Unicode/backspace handling through a hash comparison, local `q` and Ctrl+C abort after native input readiness. Ordinary redirected automation used the explicit bounded stdin packet; no secrets were supplied through argv/environment/config. Temporary accounts, app database, native processes/state and downloaded proof engines were removed.
+
+Reproduce with `bun scripts/verify-cli.ts --frp-dir /absolute/path/to/verified/frp_0.72.0_release`. These tests use loopback HTTP/WebSocket and a disposable issuer, not production identity accounts, public HTTPS/WSS, a second PC, Claude web or Codex Cloud. Physical packaging/install UX, POSIX launcher/forced-parent cleanup and whole-guardian/OS destruction remain outside the observed proof. Existing Cloudflare services, DNS, firewall and private applications were unchanged.
 

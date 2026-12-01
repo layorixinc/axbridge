@@ -30,5 +30,7 @@ export interface ProcessSupervisor {
   start(
     executable: NativeExecutable, args: readonly string[],
     readiness: (signal: AbortSignal) => Promise<void>, signal: AbortSignal,
+    /** Only trusted generated private config/token paths; Windows helper removes them after child exit. */
+    artifacts?: readonly string[],
   ): Promise<ManagedProcess>;
 }

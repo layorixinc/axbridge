@@ -178,6 +178,22 @@ test('headers and a complete upload survive without treating normal request comp
   expect(g.bridge.activeRequests).toBe(0);
 });
 
+test('an upload buffered during asynchronous authorization is not consumed before proxy piping', async () => {
+  const body = 'synthetic-buffered-upload-'.repeat(40);
+  const upstream = origin(async request => new Response(await request.text()));
+  const revoked = new AbortController();
+  const g = await gateway(upstream, { authorize: async request => {
+    const deadline = Date.now() + 1000;
+    request.read(0);
+    while (request.readableLength < body.length && Date.now() < deadline) await Bun.sleep(1);
+    if (request.readableLength !== body.length) throw new Error('Fixture upload was not buffered');
+    return { credentialId: 'buffered-owner', revoked: revoked.signal, expiresAt: Date.now() + 10_000 };
+  } });
+  const response = await fetch(g.url, { method: 'POST', headers, body, signal: AbortSignal.timeout(2000) });
+  expect(response.status).toBe(200);
+  expect(await response.text()).toBe(body);
+});
+
 test('one cancelled stream does not terminate a different authorized request', async () => {
   const upstream = streamingOrigin();
   const g = await gateway(upstream.url);

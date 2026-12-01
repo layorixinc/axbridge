@@ -4,7 +4,32 @@ Publish local applications through an authenticated gateway and an outbound conn
 
 ## Module structure and contracts
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. Durable metadata, vault, JWT authority, enrollment/renewal, owned native bindings and owner-authorized bridge creation/publication commands are implemented components. Production issuer setup, browser login, public runtime composition and console remain integration work.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. Durable metadata/vault/JWT policy, enrollment/renewal, native bindings and owner publication commands now compose into a runnable Windows/Bun development host and connector. Production identity accounts, public HTTPS/WSS deployment, browser login and a management UI remain separate integration work.
+
+### Development CLI
+
+Requires Windows 10+, Bun, Windows PowerShell/.NET, an explicitly configured compatible issuer, and verified frp 0.72.0 binaries/notices. The containing job must permit the guardian's explicit breakaway; otherwise startup fails closed. No production issuer account or Cloudflare configuration is created automatically. Other launcher platforms fail closed; existing portable storage components are unchanged.
+
+```sh
+bun run start --help
+bun run start host --config C:/axbridge-private/host.json --init
+bun run start host --config C:/axbridge-private/host.json
+bun run start connector --config C:/axbridge-private/connector.json --init
+bun run start connector --config C:/axbridge-private/connector.json
+```
+
+Configuration and its parent directory must be owner-private and link-free. Strict schemas live in `src/config/launch.ts`; do not put credentials in configuration. Both roles require an absolute `stateDirectory` and an `asset` containing absolute `path`/`noticesPath` plus the reviewed executable's SHA-256. The launcher verifies/caches supplied bytes; it does not download an engine. `development:true` permits literal `127.0.0.1` HTTP only, never remote HTTP.
+
+Host configuration additionally supplies `publicOrigin`, loopback `listenPort`, frp `controlPort`, bounded `forwardPorts`, route `limits`, pinned agent/connector `trust` entries, explicit `ownerBridgeIds`, and the compatible `connectorIssuer` (`issuer`, `resource`, `initialAccessTokenRef`). A development HTTP origin's port must match `listenPort`. Host init creates a new state/vault only, verifies the supplied owner at+jwt for manage/access scopes, maps that local approved owner to its issuer/subject, stores the issuer registration token encrypted, and writes an initialization marker last. It does not listen or provision an identity account. The owner grant remains limited to the configured bridge IDs and token expiry.
+
+Connector configuration supplies `hostOrigin`, `tunnelOrigin`, pinned `issuer`, an explicit loopback `localEndpoint`, and bounded `renewalLeadMs` (default 30000). Init requires exact destination confirmation, redeems enrollment and persists the encrypted approved record. Every launch, including initial enrollment, obtains a fresh token through the existing provider grant before connecting: local initialization can consume the invitation token's remaining lifetime. Normal startup refuses changed host/destination/issuer. Later renewal deliberately stops/rebinds native generations; active work can be interrupted and is never automatically replayed.
+
+Passphrases and tokens use native intercepted console prompts; Bun 1.4.2 raw-mode input failed in the real Windows terminal probe, so the launcher uses `Console.ReadKey(true)` with a private UTF-8 result pipe instead. Native keyboard helpers enable their own Ctrl+C handling before showing the prompt; the launcher does not rely on Bun raw mode. Automation must explicitly select `--secrets-stdin` and send one bounded JSON line over a trusted pipe: normal launch accepts only `passphrase`; host init also requires `confirmPassphrase`, `ownerToken`, `issuerRegistrationToken`; connector init also requires `confirmPassphrase`, `enrollmentToken`, `approvedEndpoint`. Never place real values in argv, environment, shell-history literals, URLs or routine logs.
+
+Stdout is structured lifecycle status, not secret output. Host `listening` means local composition is running, not verified public availability. Connector `ready` follows native acknowledgement and the secret end-to-end probe. Enter `q` then Enter, or use Ctrl+C, for controlled shutdown. Signal handlers are also installed; forced OS termination uses the guardian boundary rather than promising a graceful signal delivery. Missing/incomplete state and unexpected generated artifacts reject instead of resetting/adopting them. The bootstrap launches a breakaway lifetime-pipe guardian; only native engines belong to its kill-on-close Job Object. A confirmed parent-only termination kills/waits for those children and removes their validated config/token files. Destroying the guardian itself or losing the OS remains a distinct boundary.
+
+Observed Windows/Bun 1.4.2 proof: 20 focused CLI/native/proxy tests passed; after the final console change, 5 CLI tests and type checking passed again. `bun scripts/verify-cli.ts --frp-dir /absolute/verified/frp-directory` ran independent actual CLI processes, a maintained temporary issuer, real frps/frpc and real MCP SDK clients. Modern negotiation and legacy initialize/read worked; discovery/write, renewal, restart, anonymous denial, unpublish, orderly shutdown, parent-only kill cleanup and sampled-secret diagnostic checks passed. Separate real ConPTY probes verified hidden Unicode entry, backspace and Ctrl+C cancellation. These are loopback tests, not public HTTPS/WSS, second-PC or hosted-client proof.
+
 
 ### Internal encrypted vault
 
@@ -77,7 +102,7 @@ The component:
 - Closes upstream requests/responses on cancellation, deadlines and authority-owned revocation. Unpublish stops active access as well as admission. Ending a stream does not manufacture a tool success/error or undo a committed write.
 - Keeps concurrency and request duration bounded. Oversized known bodies are rejected before forwarding; oversized streaming uploads are terminated when detected. The application remains responsible for transactional side effects.
 
-The gateway authorizes the owner principal, credential use/capability/bridge scope and current binding revision/generation before forwarding. Binding invalidation terminates current exchanges. Loopback port availability is not binding ownership. `src/cli.ts` parses role/config arguments only; it is not a shipping executable dispatcher.
+The gateway authorizes the owner principal, credential use/capability/bridge scope and current binding revision/generation before forwarding. Binding invalidation terminates current exchanges. Loopback port availability is not binding ownership. `src/main.ts` now provides a Windows/Bun development dispatcher; this is not a packaged shipping executable.
 
 `src/storage/host-store.ts` implements filesystem-only host metadata with atomic revision checks, immutable ownership and close/reopen behavior. Schema v2 adds the publication command journal in the same database and migrates v1 without replacing bridge records. It refuses unrelated/unsupported/corrupt databases. Low-level `bridges.save` alone does not terminate active bindings: live management must use the publication service.
 
@@ -85,11 +110,11 @@ The gateway authorizes the owner principal, credential use/capability/bridge sco
 
 ### Owned native bindings
 
-`src/runtime/assets.ts` publishes supplied release assets into an owner-only cache and checks SHA-256 before use. Callers supply pinned release bytes and notices; this is not a runtime downloader or a completed release package. `src/runtime/supervisor.ts` owns child lifetimes. Windows uses a suspended native process atomically assigned to a kill-on-close Job Object, with a parent-lifetime pipe. POSIX normal shutdown uses a process group; forced-parent cleanup there is not established.
+`src/runtime/assets.ts` publishes supplied release assets into an owner-only cache and checks SHA-256 before use. Callers supply pinned bytes/notices; this is not a downloader or completed release package. `src/runtime/supervisor.ts` owns child lifetimes. Windows uses a bootstrap plus breakaway lifetime-pipe guardian, with native children atomically assigned to a kill-on-close Job Object. Windows cleanup rejects if unconfirmed rather than treating the bootstrap's termination as proof. POSIX normal shutdown uses a process group; forced-parent cleanup there is not established.
 
 `startNativeHost` in `src/tunnel/host.ts` starts only its own frps 0.72.0 and private admission/admin/control listeners. It holds an instance lock and commits generation increments independently. `connectNativeConnector` in `src/connector/runtime.ts` loads the encrypted enrollment record, starts a secret-protected fixed-destination relay and frpc, and awaits host acknowledgement. Enrollment alone remains `registered`; ready additionally requires native online status and an authenticated HMAC nonce probe through the actual tunnel. Probes do not touch the application.
 
-The private control API requires connector bearer authentication; Origin/cookies are rejected. `POST /bindings/reserve` accepts only `{bridgeId}` and returns the assignment plus a per-binding relay secret. `POST /bindings/status` and `/bindings/withdraw` accept the version-1 assignment. Keep responses out of routine logs. Deployment must explicitly compose the control endpoint behind trusted HTTPS; it is not automatically exposed through the existing public gateway.
+The private binding API requires connector bearer authentication; Origin/cookies are rejected. `POST /bindings/reserve` accepts only `{bridgeId}` and returns the assignment plus a per-binding relay secret. `POST /bindings/status` and `/bindings/withdraw` accept the version-1 assignment. Keep responses out of routine logs. The CLI loopback facade explicitly composes these paths with enrollment/owner/MCP routes and rebuilds only this private control Host; engine hook/admin paths remain unroutable. Its production HTTPS ingress is not configured or verified by launching it.
 
 Binding leases abort on credential expiry/revocation or policy/generation change. Native admission rechecks reservations on heartbeat/work connections. Failed withdrawals quarantine their ports until native listener closure; they do not silently recycle them. Host probes run every 250 ms, connector status checks every 500 ms, with bounded network deadlines: network loss detection is not instantaneous. Renewal must persist the new credential through the existing enrollment client, stop the old session, then use `reconnectNativeConnector`; no application writes are retried.
 
@@ -100,7 +125,7 @@ bun test test/native-lifecycle.test.ts test/bindings.test.ts test/frp-admission.
 bun scripts/verify-native-lifecycle.ts --frp-dir /absolute/path/to/verified/frp_0.72.0_release
 ```
 
-The verifier uses synthetic signed JWTs with the real durable authority, encrypted connector storage, temporary apps/databases and actual frps/frpc. This is not a new public HTTPS/MCP or cross-PC compatibility claim. Native JWT/config files are private, bounded-lifetime runtime artifacts removed on orderly shutdown; forced termination may leave protected artifacts in the state directory, never plaintext in platform metadata.
+The native verifier uses synthetic signed JWTs, the real durable authority, encrypted connector storage, temporary apps/databases and actual frps/frpc. Native JWT/config files are owner-private and removed on orderly shutdown and the tested Windows parent-only termination path. Guardian/OS destruction can still leave protected artifacts; the CLI refuses to adopt such state. Raw credentials never belong in platform metadata.
 
 
 The vault uses `age-encryption` 0.3.1 (BSD-3-Clause) and serialized disposable KDF workers, not custom cryptography or a platform secret daemon. Application-owned private directories/files are required: current-user POSIX ownership/modes or explicit Windows ACLs verified through system Windows PowerShell. Links/hardlinks and unsafe permissions reject. Windows file replacement is tested, but directory flush/power-loss guarantees are not claimed. Same-user process compromise and guaranteed JS memory erasure are outside this boundary.
@@ -232,4 +257,4 @@ Omit `--only` to exercise all scenarios, including the known failing transparent
 
 ## Remaining platform design
 
-The intended distribution is one platform-specific Bun executable supervising frp/cloudflared. Vault, durable authority, protected enrollment/renewal, native admission and confirmed bindings/supervision are implemented components, not a packaged/deployed publishing product. Production account setup, public runtime composition, UI, installation/unlock/launcher UX, cross-PC NAT and hosted clients remain unverified. General web apps still need origin/cookie/redirect/asset review.
+The intended distribution remains one platform-specific Bun executable supervising frp/cloudflared. A real Windows/Bun development host/connector dispatcher, vault input, initialization and local runtime composition now exist; no compiled shipping package is claimed. Production identity/account setup, public HTTPS/WSS composition, UI/installation UX, cross-PC NAT and hosted clients remain unverified. General web apps still need origin/cookie/redirect/asset review.

@@ -45,17 +45,23 @@ public static class AxbridgeJob {
    uint code; if(!GetExitCodeProcess(pi.process,out code)) return 1; return (int)code;
   } finally {
    CloseHandle(job);
-   if(pi.process!=IntPtr.Zero) { WaitForSingleObject(pi.process,5000); CloseHandle(pi.process); }
+   bool exited=true;
+   if(pi.process!=IntPtr.Zero) { exited=WaitForSingleObject(pi.process,5000)==0; CloseHandle(pi.process); }
    if(pi.thread!=IntPtr.Zero) CloseHandle(pi.thread);
    if(initialized) DeleteProcThreadAttributeList(attributes);
    if(attributes!=IntPtr.Zero) Marshal.FreeHGlobal(attributes);
    if(jobValue!=IntPtr.Zero) Marshal.FreeHGlobal(jobValue);
+   if(!exited) throw new Exception("Native cleanup unconfirmed");
   }
  }
 }
 '@
 $request = [Console]::ReadLine() | ConvertFrom-Json
-exit [AxbridgeJob]::Run($request.executable, $request.command)
+$code = [AxbridgeJob]::Run($request.executable, $request.command)
+foreach ($path in $request.artifacts) {
+  if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+}
+exit $code
 `;
 
 export function windowsCommand(args: readonly string[]): string {

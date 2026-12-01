@@ -5,6 +5,8 @@ export interface ConnectorSession {
   readonly assignment: BindingAssignment;
   /** Authenticated host binding acknowledgement, not merely a local frpc process start. */
   readonly ready: Promise<void>;
+  /** Resolves after local process/relay cleanup, including spontaneous disconnect. */
+  readonly closed: Promise<void>;
   stop(graceMs: number): Promise<void>;
 }
 

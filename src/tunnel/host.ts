@@ -86,7 +86,7 @@ export async function startNativeHost(options: NativeHostOptions) {
     if (executable.version !== '0.72.0') throw new Error('Unsupported native frp version');
     processHandle = await options.supervisor.start(executable, ['-c', configuration], async signal => until(async () => {
       try { const r = await boundedJson(await fetch(`http://127.0.0.1:${adminPort}/api/serverinfo`, { headers: { authorization: adminAuthorization }, signal: AbortSignal.timeout(500) })); return z.object({ version: z.literal('0.72.0') }).safeParse(r).success; } catch { return false; }
-    }, signal), lifetime.signal);
+    }, signal), lifetime.signal, [configuration]);
     await processHandle.ready;
     void processHandle.exited.then(() => { bindings.invalidateAll(); void close().catch(() => {}); });
     const reserveSchema = z.object({ bridgeId: z.string().min(1).max(63) }).strict();

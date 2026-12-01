@@ -1,0 +1,49 @@
+import * as z from 'zod/v4';
+import { isAbsolute, dirname, resolve } from 'node:path';
+import { isLocalEndpoint } from './endpoints';
+import { isBridgeId } from '../bridge/model';
+import { RouteLimitsSchema } from './host';
+import { privateDirectory, privatePaths, readPrivate } from '../secrets/vault-files';
+
+const absolute = z.string().min(1).max(4096).refine(value => isAbsolute(value) && !value.includes('\0'));
+const endpoint = z.string().max(2048).url();
+const asset = z.object({ path: absolute, sha256: z.string().regex(/^[a-f0-9]{64}$/), noticesPath: absolute }).strict();
+const trust = z.object({ use: z.enum(['agent', 'connector']), issuer: endpoint, audience: z.string().min(1).max(2048), jwksUrl: endpoint,
+  algorithms: z.array(z.enum(['RS256', 'PS256', 'ES256', 'EdDSA'])).min(1).max(4) }).strict();
+const base = { stateDirectory: absolute, asset, development: z.boolean().default(false) };
+const host = z.object({ ...base, role: z.literal('host'), publicOrigin: endpoint,
+  listenPort: z.number().int().min(1024).max(65535), controlPort: z.number().int().min(1024).max(65535),
+  forwardPorts: z.array(z.number().int().min(1024).max(65535)).min(1).max(1024), limits: RouteLimitsSchema,
+  trust: z.array(trust).min(2).max(8), ownerBridgeIds: z.array(z.string().refine(isBridgeId)).min(1).max(128),
+  connectorIssuer: z.object({ issuer: endpoint, resource: z.string().min(1).max(2048), initialAccessTokenRef: z.string().min(1).max(256) }).strict(),
+}).strict();
+const connector = z.object({ ...base, role: z.literal('connector'), hostOrigin: endpoint, tunnelOrigin: endpoint, issuer: endpoint,
+  localEndpoint: z.string().max(4096).refine(isLocalEndpoint), renewalLeadMs: z.number().int().min(1000).max(60_000).default(30_000),
+}).strict();
+function safeUrl(value: string, development: boolean, originOnly = false) {
+  try {
+    const url = new URL(value);
+    return !url.username && !url.password && !url.search && !url.hash && (!originOnly || url.origin === value)
+      && (url.protocol === 'https:' || (development && url.protocol === 'http:' && url.hostname === '127.0.0.1'));
+  } catch { return false; }
+}
+export const LaunchConfigSchema = z.discriminatedUnion('role', [host, connector]).superRefine((value, ctx) => {
+  const urls = value.role === 'host' ? [value.connectorIssuer.issuer, ...value.trust.flatMap(t => [t.issuer, t.jwksUrl])] : [value.issuer];
+  const origins = value.role === 'host' ? [value.publicOrigin] : [value.hostOrigin, value.tunnelOrigin];
+  if (urls.some(url => !safeUrl(url, value.development)) || origins.some(url => !safeUrl(url, value.development, true))) ctx.addIssue({ code: 'custom', message: 'Explicit HTTPS trust or literal-loopback development required' });
+  if (value.role === 'host' && (new Set([value.listenPort, value.controlPort, ...value.forwardPorts]).size !== value.forwardPorts.length + 2
+      || new Set(value.ownerBridgeIds).size !== value.ownerBridgeIds.length
+      || !value.trust.some(t => t.use === 'agent')
+      || !value.trust.some(t => t.use === 'connector' && t.issuer === value.connectorIssuer.issuer && t.audience === value.connectorIssuer.resource))) ctx.addIssue({ code: 'custom', message: 'Host ports, owner scope and connector issuer trust must match' });
+  if (value.role === 'host' && safeUrl(value.publicOrigin, value.development, true) && value.publicOrigin.startsWith('http:') && Number(new URL(value.publicOrigin).port) !== value.listenPort) ctx.addIssue({ code: 'custom', message: 'Development origin port must match listener' });
+});
+export type LaunchConfig = z.infer<typeof LaunchConfigSchema>;
+export type HostLaunchConfig = Extract<LaunchConfig, { role: 'host' }>;
+export type ConnectorLaunchConfig = Extract<LaunchConfig, { role: 'connector' }>;
+export async function readLaunchConfig(path: string): Promise<LaunchConfig> {
+  const file = resolve(path); await privateDirectory(dirname(file), false);
+  await privatePaths([file]);
+  const bytes = await readPrivate(file, 65536);
+  try { return LaunchConfigSchema.parse(JSON.parse(new TextDecoder().decode(bytes))); }
+  catch { throw new Error('Invalid launcher configuration'); }
+}
