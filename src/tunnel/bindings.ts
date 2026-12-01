@@ -1,0 +1,107 @@
+import { randomBytes } from 'node:crypto';
+import type { BindingAssignment, BridgeRegistration } from '../bridge/model';
+import type { BindingController, BindingLease, BridgeCatalog } from '../bridge/ports';
+import type { CredentialLease } from '../identity/credentials';
+import type { FrpReservations } from './admission';
+
+export interface BindingTicket { readonly assignment: BindingAssignment; readonly secret: string }
+interface Entry {
+  assignment: BindingAssignment; credential: CredentialLease; invalid: AbortController;
+  secret: string; lease: BindingLease | null; timer: Timer; release?: Promise<void>;
+}
+export interface BindingLifecycle extends BindingController {
+  readonly reservations: FrpReservations;
+  ticket(assignment: BindingAssignment, credentialId: string): BindingTicket | null;
+  confirm(assignment: BindingAssignment): Promise<boolean>;
+  invalidateAll(): void;
+  sweep(): Promise<void>;
+}
+const equal = (a: BindingAssignment, b: BindingAssignment) => a.bridgeId === b.bridgeId && a.connectorId === b.connectorId
+  && a.bridgeRevision === b.bridgeRevision && a.generation === b.generation && a.forwardPort === b.forwardPort;
+
+export function createBindings(options: {
+  bridges: BridgeCatalog; ports: readonly number[]; nextGeneration(): number;
+  nativeOnline(assignment: BindingAssignment): Promise<boolean>;
+  portClosed(port: number): Promise<boolean>;
+  probe(ticket: BindingTicket): Promise<boolean>;
+  withdrawalTimeoutMs: number;
+}): BindingLifecycle {
+  if (!options.ports.length || options.ports.length > 1024 || new Set(options.ports).size !== options.ports.length
+      || options.ports.some(p => !Number.isInteger(p) || p < 1024 || p > 65535)
+      || !Number.isSafeInteger(options.withdrawalTimeoutMs) || options.withdrawalTimeoutMs < 1) throw new TypeError('Invalid binding limits');
+  const entries = new Map<string, Entry>(), busy = new Set<number>();
+  let ended = false, allocating = false;
+  const valid = (entry: Entry) => {
+    const { assignment: a, credential: c } = entry, b = options.bridges.get(a.bridgeId);
+    const allowed = !ended && !entry.invalid.signal.aborted && !c.revoked.aborted && c.expiresAt > Date.now()
+      && c.use === 'connector' && c.capabilities.includes('connector:connect') && c.bridgeIds.includes(a.bridgeId)
+      && b?.desiredState === 'published' && b.ownerId === c.principal.id && b.connectorId === a.connectorId && b.revision === a.bridgeRevision;
+    if (!allowed) entry.invalid.abort();
+    return allowed;
+  };
+  const entryFor = (a: BindingAssignment) => { const e = entries.get(a.bridgeId); return e && equal(e.assignment, a) ? e : null; };
+  const revoke = (e: Entry) => { e.invalid.abort(); };
+  return {
+    reservations: { get(id) { const e = entries.get(id); return e && valid(e) ? { assignment: e.assignment, credentialId: e.credential.credentialId, invalidated: e.invalid.signal } : null; } },
+    get(id) { const e = entries.get(id); return e && valid(e) ? e.lease : null; },
+    ticket(a, id) { const e = entryFor(a); return e && e.credential.credentialId === id && valid(e) ? { assignment: e.assignment, secret: e.secret } : null; },
+    async provision(registration, credential) {
+      if (ended || allocating) throw new Error('Binding slot unavailable');
+      allocating = true;
+      try {
+        const previous = entries.get(registration.id);
+        if (previous) {
+          if (valid(previous)) throw new Error('Binding slot unavailable');
+          await this.withdraw(previous.assignment);
+        }
+        const b = options.bridges.get(registration.id);
+        if (!b || b.revision !== registration.revision || b.ownerId !== registration.ownerId || b.connectorId !== registration.connectorId) throw new Error('Stale registration');
+        let port: number | undefined;
+        for (const p of options.ports) if (!busy.has(p) && await options.portClosed(p)) { port = p; break; }
+        if (port === undefined) throw new Error('No available binding ports');
+        const generation = options.nextGeneration();
+        if (!Number.isSafeInteger(generation) || generation < 1) throw new Error('Invalid generation');
+        const invalid = new AbortController();
+        const e: Entry = { assignment: Object.freeze({ bridgeId: b.id, connectorId: b.connectorId, bridgeRevision: b.revision, generation, forwardPort: port }),
+          credential, invalid, secret: randomBytes(32).toString('hex'), lease: null, timer: undefined! };
+        if (!valid(e)) throw new Error('Connector not authorized');
+        e.timer = setTimeout(() => revoke(e), Math.min(2_147_483_647, credential.expiresAt - Date.now())); e.timer.unref();
+        const revoked = () => revoke(e);
+        credential.revoked.addEventListener('abort', revoked, { once: true });
+        invalid.signal.addEventListener('abort', () => { clearTimeout(e.timer); credential.revoked.removeEventListener('abort', revoked); }, { once: true });
+        entries.set(b.id, e); busy.add(port); return e.assignment;
+      } finally { allocating = false; }
+    },
+    async confirm(a) {
+      const e = entryFor(a);
+      if (!e || !valid(e)) return false;
+      try {
+        if (!await options.nativeOnline(a) || !await options.probe({ assignment: a, secret: e.secret }) || entryFor(a) !== e || !valid(e)) return false;
+        e.lease ??= { binding: Object.freeze({ ...a, upstream: `http://127.0.0.1:${a.forwardPort}/mcp` }), invalidated: e.invalid.signal, upstreamAuthorization: `Bearer ${e.secret}` };
+        return true;
+      } catch { return false; }
+    },
+    async withdraw(a) {
+      const e = entryFor(a); if (!e) throw new Error('Stale binding withdrawal');
+      revoke(e);
+      if (e.release) return e.release;
+      const operation = (async () => {
+        const until = Date.now() + options.withdrawalTimeoutMs;
+        do {
+          if (await options.portClosed(a.forwardPort)) { if (entryFor(a) === e) entries.delete(a.bridgeId); busy.delete(a.forwardPort); return; }
+          await Bun.sleep(20);
+        } while (Date.now() < until);
+        throw new Error('Native binding still active; port quarantined');
+      })();
+      e.release = operation;
+      try { await operation; } finally { e.release = undefined; }
+    },
+    invalidateAll() { ended = true; for (const e of entries.values()) revoke(e); },
+    async sweep() {
+      for (const e of entries.values()) {
+        if (!valid(e)) { void this.withdraw(e.assignment).catch(() => {}); continue; }
+        if (e.lease && !await this.confirm(e.assignment)) revoke(e);
+      }
+    },
+  };
+}

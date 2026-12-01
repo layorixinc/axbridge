@@ -14,7 +14,7 @@ export interface FrpAdmission {
   authorize(credential: CredentialLease & { readonly use: 'connector' }, claim: FrpClaim): Promise<boolean>;
 }
 
-/** Adapter contract only: no bundled native engine or permissive admission implementation yet. */
+/** Host composition surface; the concrete owned frp adapter lives in host.ts. */
 export interface HostTunnel {
   readonly bindings: BindingController;
   readonly process: ManagedProcess;

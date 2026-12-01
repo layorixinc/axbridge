@@ -4,7 +4,7 @@ Publish local applications through an authenticated gateway and an outbound conn
 
 ## Module structure and contracts
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. Durable metadata, vault, JWT policy/revocation, frp admission and protected connector enrollment/renewal are implemented. Production issuer account setup, browser login, native binding/supervision and console remain integration work.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. Durable metadata, vault, JWT policy/revocation, frp admission, protected connector enrollment/renewal and an owned native binding runtime are implemented components. Production issuer account setup, browser login, public runtime composition and console remain integration work.
 
 ### Internal encrypted vault
 
@@ -45,7 +45,7 @@ TTL is 1–600 seconds and clipped to creator/token expiry; the delegated connec
 
 ## Implemented boundary
 
-`src/transport/bridge-proxy.ts` implements fixed-upstream streaming with node:http/httpxy 0.5.6. `src/app/host.ts` composes it with required identity/binding providers. Enrollment is a separate loopback component until final application composition; no production account, console or native supervisor is silently supplied.
+`src/transport/bridge-proxy.ts` implements fixed-upstream streaming with node:http/httpxy 0.5.6. `src/app/host.ts` composes it with required identity/binding providers. Enrollment and native control remain separate private components until final application composition; no production account, console or Cloudflare configuration is silently supplied.
 
 The registration fixes the public origin, endpoint path and literal-loopback upstream URL. The caller must supply a real credential verifier and explicit concurrency, body and total-duration limits. A grant carries an authority-owned `credentialId`, an expiry timestamp and an authority-owned revocation signal. Credential IDs must uniquely identify credentials, not model-provided actor labels.
 
@@ -62,6 +62,26 @@ The gateway authorizes the owner principal, credential use/capability/bridge sco
 `src/storage/host-store.ts` implements filesystem-only, versioned host bridge metadata with atomic revision checks, immutable ownership, current snapshots and real close/reopen behavior. It refuses unrelated/unsupported/corrupt databases rather than resetting them. It stores no tokens and does not orchestrate publication or terminate active bindings when desired state changes.
 
 `src/tunnel/admission.ts` checks credential-pinned host reservations against current owner, connector, revision, generation and port. `src/tunnel/frp-hook.ts` implements a bounded loopback-only frp 0.72.0 callback listener with server-owned session namespaces/epochs and credential checks on Login, Ping and NewWorkConn. It requires an injected real verifier and native OIDC validation; it neither issues credentials nor confirms bindings. Client metadata is not identity.
+
+### Owned native bindings
+
+`src/runtime/assets.ts` publishes supplied release assets into an owner-only cache and checks SHA-256 before use. Callers supply pinned release bytes and notices; this is not a runtime downloader or a completed release package. `src/runtime/supervisor.ts` owns child lifetimes. Windows uses a suspended native process atomically assigned to a kill-on-close Job Object, with a parent-lifetime pipe. POSIX normal shutdown uses a process group; forced-parent cleanup there is not established.
+
+`startNativeHost` in `src/tunnel/host.ts` starts only its own frps 0.72.0 and private admission/admin/control listeners. It holds an instance lock and commits generation increments independently. `connectNativeConnector` in `src/connector/runtime.ts` loads the encrypted enrollment record, starts a secret-protected fixed-destination relay and frpc, and awaits host acknowledgement. Enrollment alone remains `registered`; ready additionally requires native online status and an authenticated HMAC nonce probe through the actual tunnel. Probes do not touch the application.
+
+The private control API requires connector bearer authentication; Origin/cookies are rejected. `POST /bindings/reserve` accepts only `{bridgeId}` and returns the assignment plus a per-binding relay secret. `POST /bindings/status` and `/bindings/withdraw` accept the version-1 assignment. Keep responses out of routine logs. Deployment must explicitly compose the control endpoint behind trusted HTTPS; it is not automatically exposed through the existing public gateway.
+
+Binding leases abort on credential expiry/revocation or policy/generation change. Native admission rechecks reservations on heartbeat/work connections. Failed withdrawals quarantine their ports until native listener closure; they do not silently recycle them. Host probes run every 250 ms, connector status checks every 500 ms, with bounded network deadlines: network loss detection is not instantaneous. Renewal must persist the new credential through the existing enrollment client, stop the old session, then use `reconnectNativeConnector`; no application writes are retried.
+
+Verification:
+
+```sh
+bun test test/native-lifecycle.test.ts test/bindings.test.ts test/frp-admission.test.ts
+bun scripts/verify-native-lifecycle.ts --frp-dir /absolute/path/to/verified/frp_0.72.0_release
+```
+
+The verifier uses synthetic signed JWTs with the real durable authority, encrypted connector storage, temporary apps/databases and actual frps/frpc. This is not a new public HTTPS/MCP or cross-PC compatibility claim. Native JWT/config files are private, bounded-lifetime runtime artifacts removed on orderly shutdown; forced termination may leave protected artifacts in the state directory, never plaintext in platform metadata.
+
 
 The vault uses `age-encryption` 0.3.1 (BSD-3-Clause) and serialized disposable KDF workers, not custom cryptography or a platform secret daemon. Application-owned private directories/files are required: current-user POSIX ownership/modes or explicit Windows ACLs verified through system Windows PowerShell. Links/hardlinks and unsafe permissions reject. Windows file replacement is tested, but directory flush/power-loss guarantees are not claimed. Same-user process compromise and guaranteed JS memory erasure are outside this boundary.
 
@@ -192,4 +212,4 @@ Omit `--only` to exercise all scenarios, including the known failing transparent
 
 ## Remaining platform design
 
-The intended distribution is one platform-specific Bun executable supervising frp/cloudflared. Vault, durable authority, protected enrollment/renewal and native admission are implemented components, not a packaged/deployed publishing product. Production account setup, UI, installation/unlock/launcher UX, confirmed native bindings/supervision, cross-PC NAT and hosted clients remain unverified. General web apps still need origin/cookie/redirect/asset review.
+The intended distribution is one platform-specific Bun executable supervising frp/cloudflared. Vault, durable authority, protected enrollment/renewal, native admission and confirmed bindings/supervision are implemented components, not a packaged/deployed publishing product. Production account setup, public runtime composition, UI, installation/unlock/launcher UX, cross-PC NAT and hosted clients remain unverified. General web apps still need origin/cookie/redirect/asset review.

@@ -1,6 +1,6 @@
 # axbridge module architecture
 
-Status: owner-only gateway/streaming, durable metadata, encrypted vault, JWT authority, frp admission and protected connector enrollment/renewal are implemented. Enrollment has real OIDC integration and atomic host/local persistence, but returns registered-not-ready. Production identity-account setup, browser login, native binding/supervision, console and executable dispatch remain integration work, not a deployed product. No infrastructure changes are authorized by this document.
+Status: owner-only gateway/streaming, durable metadata, encrypted vault, JWT authority, scoped frp admission, protected connector enrollment/renewal and owned native bindings are implemented components. Enrollment returns registered; native status plus an authenticated end-to-end relay probe establishes ready. Windows local lifecycle proof passed. Production identity-account setup, browser login, public control composition, console and executable dispatch remain integration work, not a deployed product. No infrastructure changes are authorized by this document.
 
 ## Evidence and reference structures
 
@@ -322,4 +322,23 @@ Full regression run: 83 passed, 1 failed and 1 POSIX-only skip across 85 cases. 
 Failed local registration persistence attempts authenticated self-abandon and reports revoked/unknown explicitly. Provider cleanup status and local-secret cleanup are distinct; revocation commits before external cleanup. Renewal persistence conflicts reject without silent overwrite or application-write replay. Interrupted/provisioning, failed, expired or indeterminate operations never imply tunnel readiness.
 
 Bearer-only owner APIs reject browser Origin/cookies and require manage scope, bridge scope and owner mapping. Capabilities travel in Authorization, not URLs/body; no local endpoint goes to the host. Bounds, timeouts and redirect restrictions apply. The proof was Windows/Bun with a maintained Node issuer and synthetic loopback fixtures only; localhost:5555 was consent metadata and was neither contacted nor published. Temporary state/processes were removed. Public TLS/account setup, cross-PC/hosted clients, browser/opaque-token enrollment, packaged unlock/launcher and native binding/start/rebind remain unverified. Provider client-secret rotation is not implemented; its expiry/rejection is an explicit renewal failure, not permission to mint a substitute.
+
+## Confirmed native binding lifecycle contract
+
+This slice owns pinned frps/frpc processes, not the existing Cloudflare service. A private release cache verifies executable hashes and notices before every launch. Windows children start suspended inside a kill-on-close Job Object; a stdin lifetime pipe makes host death close that job. No process-name based termination.
+
+Reservations bind the current connector credential, bridge revision, fresh generation and one bounded loopback port. Hook approval is admission only. Readiness additionally requires the native proxy to be online and a nonce probe answered by a secret-protected connector relay, never by the user's application. The relay forwards only its locally approved endpoint. A private authenticated control API returns assignments and status; composition behind public TLS is a separate deployment gate.
+
+Invalidation aborts gateway leases before cleanup. Withdrawal denies native admission immediately and quarantines the port until its native listener is closed. Failure never returns the port to the pool. Credential replacement requires explicit stop, withdrawal and a new reservation/generation; no writes are replayed. Connector/host shutdown and process failure must revoke ready leases. Polling detects silent transport loss; no claim of instantaneous network-failure detection.
+
+### Native lifecycle observations and limits
+
+The red-first tests failed on absent implementation imports; behavioral assertions were subsequently exercised green. Targeted runtime/binding/admission regressions passed: 19 cases, 74 assertions. TypeScript passed. A real Windows forced-parent-kill test confirmed the owned listener closed while an unrelated listener remained accessible. Job assignment uses the Windows 10+ process-creation job-list attribute, avoiding a running or suspended unowned-child window.
+
+The live verifier ran real frps/frpc 0.72.0 with synthetic signed JWTs, the durable credential authority, encrypted connector records and a temporary app through the real gateway. Readiness probes made zero app calls. A write committed once; anonymous access was denied. Credential replacement aborted the old stream and used a newer generation without replay. Unpublish denied mutation and released the native port. frps loss invalidated access. Restart retained monotonically increasing generations but no ready flag; connector shutdown removed access. Credential expiry invalidated the new binding. Temporary processes/state were cleaned up.
+
+Reproduce with `bun scripts/verify-native-lifecycle.ts --frp-dir /absolute/path/to/verified/frp_0.72.0_release`. The release archive used for this Windows proof matched upstream SHA-256 `5197c1b69564089cdc229fc1260a0e25db1e722b1b7db45fe1542c3c43edf9ae`. The verifier derives executable test-manifest hashes from that supplied directory; production packaging still needs its own reviewed pinned manifest/signing.
+
+New control endpoints are private bearer-only HTTP components, not automatically public routes. They reject browser Origin/cookies and bind credential/owner/bridge/revision/generation/port; HTTPS deployment composition and actual second-PC/hosted-client compatibility remain unverified. POSIX normal process-group shutdown is implemented but forced-parent cleanup is not established. Native logs are discarded, not retained unboundedly. Native credential/config files are owner-only and removed on orderly shutdown; forced crashes can leave protected runtime artifacts. Windows Job Object cleanup proves process termination, not guaranteed artifact deletion or power-loss durability. Existing Cloudflare services, DNS, firewall and private applications were untouched.
+
 

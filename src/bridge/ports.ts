@@ -1,4 +1,5 @@
 import type { BindingAssignment, BridgeDefinition, BridgeRegistration, ReadyBinding } from './model';
+import type { CredentialLease } from '../identity/credentials';
 
 export type BridgeSaveResult =
   | { readonly saved: true; readonly registration: BridgeRegistration }
@@ -32,7 +33,7 @@ export interface BindingRegistry {
 
 export interface BindingController extends BindingRegistry {
   /** Reserve a bounded host-owned port and a fresh generation; does not imply readiness. */
-  provision(registration: BridgeRegistration): Promise<BindingAssignment>;
+  provision(registration: BridgeRegistration, credential: CredentialLease): Promise<BindingAssignment>;
   /** Invalidate admission immediately; resolve only after the native binding is inactive.
    * On failure keep the lease invalid and do not recycle its port.
    */

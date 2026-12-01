@@ -150,6 +150,10 @@ export function startFrpHookServer(options: FrpHookOptions): FrpHookServer {
           if (lookup(content.user) !== session || !live(credential)
               || credential.credentialId !== session.credential.credentialId
               || credential.principal.id !== session.credential.principal.id) return denied;
+          for (const claim of session.proxies.values()) {
+            if (!await options.admission.authorize(credential, claim)) { remove(session); return denied; }
+            guard();
+          }
           session.credential.revoked.removeEventListener('abort', session.revoked);
           session.credential = credential;
           credential.revoked.addEventListener('abort', session.revoked, { once: true });
