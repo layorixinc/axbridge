@@ -569,3 +569,26 @@ The fixture's initial controls were exercised before corrections: one attempt ne
 
 Remaining limits: delayed Claude interrupted-call UX, actual hosted incremental-progress rendering, raw OAuth refresh protocol traces, second-PC hosted fault recovery, independent-network/long-outage profiles, continuous availability, Codex Cloud execution, full management UI, multi-user authorization and shipping packaging. The finite exercised scenarios are not an always-on or transparent-resume guarantee.
 
+
+## Interrupted-response investigation
+
+Scope: distinguish incomplete HTTP/SSE response termination from client request settlement before changing product transport. Keep the gateway transport opaque: it must not parse tool payloads or invent a correlated JSON-RPC result merely to dismiss a hosted client's running indicator. No write replay, signature/scope relaxation, DNS change or live application access is permitted.
+
+`scripts/verify-interrupted-response.ts` is a reproducible isolated diagnostic, not a mocked hosted-client acceptance test. It runs the maintained MCP SDK server/handler and a bounded client call on ephemeral loopback ports. After the client receives a genuine progress notification, the direct path closes its response body; the gateway path aborts its credential lease through the existing product revocation implementation. The client-side response reader records EOF separately from the tool promise's settlement. Cleanup releases the held synthetic handler and closes clients, listeners and upstream servers. No database, native process, cloud registration or private credential is involved.
+
+Observed Windows/Bun 1.4.2, MCP client/server 2.4.0:
+
+| Negotiation | Protocol | Route | EOF after interruption | Tool settlement |
+|---|---|---|---|---|
+| legacy | 2025-11-25 | direct | 0 ms | timeout, 1199 ms |
+| legacy | 2025-11-25 | gateway | 1 ms | timeout, 1200 ms |
+| auto | 2026-07-28 | direct | 0 ms | timeout, 1198 ms |
+| auto | 2026-07-28 | gateway | 0 ms | timeout, 1199 ms |
+
+Every call remained pending at the 150-ms observation, invoked the read-only handler exactly once, emitted no SDK `onerror` callback, and left zero active gateway exchanges. All rejected with `SdkError: Request timed out` under the explicitly configured 1200-ms call timeout. Measurements are observations, not latency guarantees. The diagnostic exited successfully; the existing 12 transport regressions passed with 34 assertions, and type checking passed.
+
+Installed SDK source supports this distinction: `StreamableHTTPClientTransport._handleSseStream` handles EOF separately from receiving a JSON-RPC result/error; protocol `onerror` is not itself response-handler rejection. The [maintained SDK documentation](https://github.com/modelcontextprotocol/typescript-sdk/blob/v2.4.0/docs/clients/calling.md) provides per-call timeout bounds. The [transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) also treats disconnection and cancellation separately. A transport-level EOF therefore does not promise prompt client-visible completion.
+
+Decision: no new gateway product defect was established, so no production behavior or contract tests were changed. Changing clean EOF to an abrupt socket reset, manufacturing an MCP error, forcing a protocol upgrade or replaying a call is not justified by the measured evidence. This local comparison proves that delayed SDK settlement can occur without the gateway; it does not prove which private library or timeout Claude uses, nor exclude every Cloudflare-specific condition in the earlier hosted fault.
+
+The already-observed actual Claude/ChatGPT lifecycle results above remain authoritative: Claude required its real Send now control before a fresh approved read succeeded; ChatGPT reported the interrupted call failure and subsequently completed a fresh call. Those were not rerun in this diagnostic-only slice. Their existing two mutation invocations/two durable rows remain prior-run evidence, not new measurements. Transparent Claude completion remains unverified; its exact internal cause is unresolved. Manual recovery must never present an earlier cached result as fresh or retry a possibly committed write without application-supported reconciliation/idempotency.
