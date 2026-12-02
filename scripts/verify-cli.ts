@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
+import { parseArgs } from 'node:util';
 import { Database } from 'bun:sqlite';
 import * as z from 'zod/v4';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -11,9 +12,11 @@ import { freePort, portClosed, until, boundedJson } from '../src/tunnel/native-h
 import { OperationReceiptSchema } from '../src/wire/contracts';
 
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
-const argument = process.argv.indexOf('--frp-dir');
-if (argument < 0 || !process.argv[argument + 1] || process.platform !== 'win32') throw new Error('Windows and --frp-dir with verified frp 0.72.0 are required');
-const release = resolve(process.argv[argument + 1]!), root = await mkdtemp(join(tmpdir(), 'axbridge-cli-proof-'));
+const { values } = parseArgs({ args: process.argv.slice(2), strict: true, allowPositionals: false,
+  options: { 'frp-dir': { type: 'string' }, 'allow-public-test': { type: 'boolean', default: false } } });
+if (!values['frp-dir'] || process.platform !== 'win32') throw new Error('Windows and --frp-dir with verified frp 0.72.0 are required');
+const publicTest = values['allow-public-test'];
+const release = resolve(values['frp-dir']), root = await mkdtemp(join(tmpdir(), 'axbridge-cli-proof-'));
 const sensitive: string[] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
 const [ownerPassword, hostPassphrase, connectorPassphrase] = sensitive as [string, string, string];
 const children: ReturnType<typeof Bun.spawn>[] = [], output: string[] = [];
@@ -72,10 +75,12 @@ try {
   };
   const frps = await source('frps'), frpc = await source('frpc');
   // The actual host process owns the issuer; no Node/Java/standalone issuer fixture participates.
-  const publicPort = await freePort(), controlPort = await freePort(), forwardPort = await freePort(), publicOrigin = `http://127.0.0.1:${publicPort}`;
+  const publicPort = publicTest ? 18080 : await freePort(), controlPort = publicTest ? 17000 : await freePort(), forwardPort = await freePort();
+  const publicOrigin = publicTest ? 'https://axbridge.axsdk.ai' : `http://127.0.0.1:${publicPort}`;
+  if (!await portClosed(publicPort) || !await portClosed(controlPort)) throw new Error('Verification ingress ports are occupied; no existing service will be stopped');
   const hostState = join(root, 'host-state'), connectorState = join(root, 'connector-state');
   const issuer = publicOrigin + '/auth';
-  const hostConfig = { role: 'host', stateDirectory: hostState, asset: frps, development: true, publicOrigin, listenPort: publicPort, controlPort, forwardPorts: [forwardPort],
+  const hostConfig = { role: 'host', stateDirectory: hostState, asset: frps, development: !publicTest, publicOrigin, listenPort: publicPort, controlPort, forwardPorts: [forwardPort],
     limits: { maxConcurrent: 8, maxBodyBytes: 65536, maxDurationMs: 30_000 }, ownerBridgeIds: ['alpha'],
     identity: { ownerEmail: 'owner@axbridge.invalid', connectorTtlSeconds: 45 } };
   const hostFile = join(configDirectory, 'host.json'); await writePrivate(hostFile, Buffer.from(JSON.stringify(hostConfig)));
@@ -94,6 +99,11 @@ try {
     assert(response.ok, 'Real owner login failed');
     const session = z.object({ token: z.string() }).passthrough().parse(await response.json()); sensitive.push(session.token);
     const cookie = response.headers.getSetCookie().map(value => value.split(';')[0]).join('; '); sensitive.push(cookie);
+    if (publicTest) {
+      const sessionCookie = response.headers.getSetCookie().find(value => value.startsWith('__Secure-better-auth.session_token='));
+      assert(sessionCookie && /;\s*Secure(?:;|$)/i.test(sessionCookie) && /;\s*HttpOnly(?:;|$)/i.test(sessionCookie)
+        && /;\s*SameSite=Lax(?:;|$)/i.test(sessionCookie) && !/;\s*Domain=/i.test(sessionCookie), 'Public owner session cookie lost its host-only security attributes');
+    }
     const grant = await fetch(publicOrigin + '/owner/access-token', { method: 'POST', headers: { origin: publicOrigin, cookie, 'content-type': 'application/json' },
       body: '{}', signal: AbortSignal.timeout(15000) });
     ownerToken = z.object({ access_token: z.string(), token_type: z.literal('Bearer') }).passthrough().parse(await boundedJson(grant)).access_token;
@@ -105,6 +115,19 @@ try {
   assert(csrf.status === 403, 'Owner token action omitted Origin protection'); await csrf.body?.cancel();
   const unauthenticated = await fetch(publicOrigin + '/owner/access-token', { method: 'POST', headers: { origin: publicOrigin, 'content-type': 'application/json' }, body: '{}' });
   assert(unauthenticated.status === 401, 'Anonymous owner token issued'); await unauthenticated.body?.cancel();
+  const protectedRequests = [
+    { path: '/bridges', body: { version: 1, requestId: crypto.randomUUID(), bridgeId: 'alpha' } },
+    { path: '/enrollments', body: { version: 1, requestId: crypto.randomUUID(), bridgeId: 'alpha', ttlSeconds: 60 } },
+    { path: '/bindings/reserve', body: { bridgeId: 'alpha' } },
+  ];
+  for (const { path, body } of protectedRequests) {
+    const attempts: Record<string, string>[] = [{}, { authorization: 'Bearer invalid-synthetic-credential' }];
+    for (const headers of attempts) {
+      const denied = await fetch(publicOrigin + path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+      assert(denied.status === 401, 'Anonymous/invalid credential reached protected route: ' + path); await denied.body?.cancel();
+    }
+  }
+  passed(publicTest ? 'public-https-discovery-owner-csrf-and-route-denial' : 'local-discovery-owner-csrf-and-route-denial');
   await signInOwner(); passed('real-embedded-owner-signin-discovery-and-durable-policy');
   const manage = (path: string, body?: unknown) => fetch(publicOrigin + path, { method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(20_000) });
   inspectFailure = async () => {
@@ -119,25 +142,47 @@ try {
   const db = new Database(join(root, 'mcp.sqlite')); db.exec('CREATE TABLE commits (id TEXT PRIMARY KEY)'); cleanups.push(() => db.close());
   const count = () => db.query<{ count: number }, []>('SELECT COUNT(*) AS count FROM commits').get()!.count;
   const result = () => ({ content: [{ type: 'text' as const, text: JSON.stringify({ count: count() }) }], structuredContent: { count: count() } });
+  let streamsAborted = 0;
   const handler = createMcpHandler(() => { const mcp = new McpServer({ name: 'cli-proof', version: '1.0.0' });
     mcp.registerTool('read_count', { description: 'Read synthetic committed count', inputSchema: z.object({}) }, result);
-    mcp.registerTool('commit', { description: 'Commit once in temporary SQLite', inputSchema: z.object({ id: z.string() }) }, ({ id }) => { db.query('INSERT OR IGNORE INTO commits VALUES (?)').run(id); return result(); }); return mcp; });
+    mcp.registerTool('commit', { description: 'Commit once in temporary SQLite', inputSchema: z.object({ id: z.string() }) }, ({ id }) => { db.query('INSERT OR IGNORE INTO commits VALUES (?)').run(id); return result(); });
+    mcp.registerTool('work', { description: 'Stream synthetic progress without changing data', inputSchema: z.object({ steps: z.number().int().min(1).max(100) }) }, async ({ steps }, ctx) => {
+      ctx.mcpReq.signal.addEventListener('abort', () => { streamsAborted++; }, { once: true });
+      for (let n = 0; n < steps && !ctx.mcpReq.signal.aborted; n++) {
+        await Bun.sleep(150);
+        if (ctx.mcpReq.signal.aborted) break;
+        const token = ctx.mcpReq._meta?.progressToken;
+        if (token !== undefined) await ctx.mcpReq.notify({ method: 'notifications/progress', params: { progressToken: token, progress: n + 1, total: steps } });
+      }
+      return result();
+    });
+    return mcp; });
   const app = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     const entry = { method: request.method, path: new URL(request.url).pathname, session: request.headers.has('mcp-session-id'), status: undefined as number | undefined };
     if (mcpRequests.length < 64) mcpRequests.push(entry);
     const response = await handler.fetch(request); entry.status = response.status; return response;
   } }); cleanups.push(() => app.stop(true));
-  const connectorConfig = { role: 'connector', stateDirectory: connectorState, asset: frpc, development: true, hostOrigin: publicOrigin,
-    tunnelOrigin: `http://127.0.0.1:${controlPort}`, issuer, localEndpoint: `http://127.0.0.1:${app.port}/mcp`, renewalLeadMs: 5000 };
+  const connectorConfig = { role: 'connector', stateDirectory: connectorState, asset: frpc, development: !publicTest, hostOrigin: publicOrigin,
+    tunnelOrigin: publicTest ? 'https://connect-axbridge.axsdk.ai' : `http://127.0.0.1:${controlPort}`, issuer, localEndpoint: `http://127.0.0.1:${app.port}/mcp`, renewalLeadMs: 5000 };
   const connectorFile = join(configDirectory, 'connector.json'); await writePrivate(connectorFile, Buffer.from(JSON.stringify(connectorConfig)));
   let connector = launch(connectorFile, { passphrase: connectorPassphrase, confirmPassphrase: connectorPassphrase, enrollmentToken: invitation.enrollmentToken, approvedEndpoint: connectorConfig.localEndpoint }, true);
   const ready = await connector.event('ready'); assert(ready.generation, 'Ready generation missing');
+  const beforeDenied = mcpRequests.length;
+  for (const authorization of ['', 'Bearer invalid-synthetic-credential']) {
+    const denied = await fetch(publicOrigin + '/b/alpha/mcp', { method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(15000) });
+    assert(denied.status === 401, 'Anonymous/invalid MCP credential accepted on ready route'); await denied.body?.cancel();
+  }
+  assert(mcpRequests.length === beforeDenied, 'Denied MCP request reached the application');
   const mcp = new Client({ name: 'real-cli-proof', version: '1.0.0' }, { versionNegotiation: { mode: 'auto' } }); cleanups.push(() => mcp.close());
   await mcp.connect(new StreamableHTTPClientTransport(new URL(publicOrigin + '/b/alpha/mcp'), { authProvider: { token: async () => ownerToken } }));
   passed('mcp-initialize');
   assert((await mcp.listTools()).tools.some(t => t.name === 'commit'), 'Real MCP discovery failed');
   passed('mcp-discovery');
   assert(z.object({ count: z.literal(1) }).parse((await mcp.callTool({ name: 'commit', arguments: { id: 'one-real-write' } })).structuredContent).count === 1, 'Real MCP mutation failed');
+  const progress: number[] = [];
+  await mcp.callTool({ name: 'work', arguments: { steps: 10 } }, { onprogress: () => progress.push(Date.now()), timeout: 10000 });
+  assert(progress.length >= 3 && progress[0]! + 100 < Date.now() && count() === 1, 'Incremental MCP progress was buffered or changed data');
+  passed(publicTest ? 'actual-host-public-wss-mcp-read-write-and-incremental-sse' : 'actual-host-local-mcp-incremental-sse');
   const legacy = new Client({ name: 'legacy-cli-proof', version: '1.0.0' }, { versionNegotiation: { mode: 'legacy' } });
   try {
     await legacy.connect(new StreamableHTTPClientTransport(new URL(publicOrigin + '/b/alpha/mcp'), { authProvider: { token: async () => ownerToken } }));
@@ -159,11 +204,26 @@ try {
   await signInOwner(); passed('host-process-restart-preserves-owner-account-issuer-keys-and-scoped-access');
   connector = launch(connectorFile, { passphrase: connectorPassphrase }); await connector.event('ready');
   assert(z.object({ count: z.literal(1) }).parse((await mcp.callTool({ name: 'read_count', arguments: {} })).structuredContent).count === 1, 'Restart lost data or replayed writes');
-  await boundedJson(await manage('/bridges/alpha/publication', { version: 1, requestId: crypto.randomUUID(), bridgeId: 'alpha', expectedRevision: 2, desiredState: 'unpublished' }));
+  const abortedBefore = streamsAborted, unpublish = Promise.withResolvers<void>(); let requested = false, streamRejected = false;
+  const active = mcp.callTool({ name: 'work', arguments: { steps: 100 } }, {
+    timeout: 8000, onprogress: () => {
+      if (requested) return; requested = true;
+      void manage('/bridges/alpha/publication', { version: 1, requestId: crypto.randomUUID(), bridgeId: 'alpha', expectedRevision: 2, desiredState: 'unpublished' })
+        .then(boundedJson).then(() => unpublish.resolve(), unpublish.reject);
+    },
+  }).catch(() => { streamRejected = true; });
+  await Promise.race([unpublish.promise, active.then(() => { if (!requested) throw new Error('Stream never reached unpublish boundary'); })]);
+  await unpublish.promise; await active;
+  await until(() => Promise.resolve(streamsAborted > abortedBefore), signal(), 5000);
+  assert(streamRejected && count() === 1, 'Unpublish failed to terminate active MCP work or replayed a write');
+  const stopped = await fetch(publicOrigin + '/b/alpha/mcp', { headers: { authorization: `Bearer ${ownerToken}` }, signal: AbortSignal.timeout(10000) });
+  assert(stopped.status === 410, 'Unpublished bridge admitted new access'); await stopped.body?.cancel();
+  passed(publicTest ? 'actual-host-public-unpublish-terminates-active-upstream' : 'actual-host-local-unpublish-terminates-active-upstream');
   await connector.exited(1); await noArtifacts(connectorState); await host.stop(); await noArtifacts(hostState);
   assert(await portClosed(publicPort) && await portClosed(controlPort), 'Owned CLI listeners survived shutdown');
   const diagnostics = output.join(''); for (const secret of sensitive) assert(!diagnostics.includes(secret), 'Secret leaked into CLI diagnostics');
   passed('cli-restart-policy-unpublish-and-secret-free-diagnostics');
+  console.log(JSON.stringify({ test: 'summary', passed: true, publicHttpsWss: publicTest, samePhysicalPc: true, commits: count() }));
 } catch (error) {
   console.error(JSON.stringify({ test: 'failure-status-trace', observedAt: Date.now(), traces, state: await inspectFailure?.().catch(() => ({ inspection: 'failed' })) }));
   throw error;

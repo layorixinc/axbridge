@@ -4,7 +4,7 @@ Publish local applications through an authenticated gateway and an outbound conn
 
 ## Module structure and contracts
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. The Windows/Bun development host now starts embedded Better Auth/SQLite, owner initialization/sign-in, reviewed owner bearer issuance, management/enrollment/MCP routing and owned native transport. Public HTTPS/WSS deployment, human-facing login/management UI, shipping packaging and hosted-client compatibility remain separate gates.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. The Windows/Bun development host embeds Better Auth/SQLite, owner initialization/sign-in, scoped bearer issuance, management/enrollment/MCP routing and owned native transport. Actual public HTTPS/WSS and a separate Windows PC's connector/MCP passed isolated acceptance. Persistent production operation, human-facing UI, hosted-client OAuth compatibility and shipping packaging remain separate gates.
 
 ### Development CLI
 
@@ -257,7 +257,7 @@ Omit `--only` to exercise all scenarios, including the known failing transparent
 
 ## Remaining platform design
 
-The intended distribution remains one platform-specific Bun executable supervising frp/cloudflared. A real Windows/Bun host/connector dispatcher now embeds owner authentication and local runtime composition; no compiled shipping package is claimed. Public HTTPS/WSS composition, human-facing UI/installation UX, cross-PC NAT and hosted clients remain unverified. General web apps still need origin/cookie/redirect/asset review.
+The intended distribution remains one platform-specific Bun executable supervising frp/cloudflared. The real Windows/Bun host/connector dispatcher, public HTTPS/WSS path and a separate Windows PC's MCP have temporary isolated acceptance proof; no compiled shipping package or persistent deployed account/service is claimed. Human-facing UI/installation UX, other network/NAT configurations and hosted clients remain unverified. General web apps still need origin/cookie/redirect/asset review.
 
 ## Embedded identity compatibility
 
@@ -282,7 +282,7 @@ bun scripts/build-identity-proof.ts --outfile /absolute/path/to/identity-proof.e
 /absolute/path/to/identity-proof.exe --identity-only
 ```
 
-**Composition status:** `bun run start host` now embeds this component and its connector adapter. The one public HTTP origin serves auth metadata/sign-in, the owner action below, management, enrollment, bindings and MCP. Only auth routes are available while startup is incomplete; application routes activate atomically after native readiness. The separate frp connector ingress is unchanged. Public TLS, a human-facing login UI, second-PC/hosted clients and a shipped full-product executable remain unverified.
+**Composition status:** `bun run start host` embeds this component and its connector adapter. One public HTTP origin serves auth metadata/sign-in, the owner action below, management, enrollment, bindings and MCP. Only auth routes are available while startup is incomplete; application routes activate atomically after native readiness. The separate frp connector ingress is unchanged. Actual public HTTPS/WSS and second-Windows-PC MCP acceptance passed with temporary state; human-facing UI, hosted clients, persistent production operation and shipping packaging remain separate gates.
 
 Historical component-checkpoint checks: 40 tests passed, one case skipped, 222 assertions, and type checking passed. The real native/MCP scenario and compiled identity-only executable both exited successfully and removed temporary state. The subsequent host integration passed 20 affected tests/129 assertions and type checking plus the independent-process CLI scenario; see [exact host evidence and limits](ARCHITECTURE.md#observed-host-integration-proof).
 
@@ -300,4 +300,34 @@ Use an HTTP client that keeps credentials in private memory/input and retains th
 The owner action accepts no user ID, bridge IDs, client ID or destination. A fresh owner login/token remains available after a real host process restart; issuer keys, owner account/client and reviewed bridge policy persist. Logout and bearer-token expiry/revocation are distinct: already issued tokens retain their own bounded lifetime/policy. Owner bootstrap credentials are encrypted in the host vault for backend administration; Better Auth owns password hashing and session verification. Protect both the vault and the private identity database.
 
 `scripts/verify-cli.ts --frp-dir /absolute/path/to/verified/frp_0.72.0_release` now exercises the actual independent host/connector CLI processes with the host-owned issuer—no Node/Java/standalone issuer fixture. Existing private accounts, app data, DNS, Tunnel and firewall settings are not changed.
+
+## Actual public host acceptance
+
+The actual host/connector CLI now has an explicit public acceptance mode, separate from the historical proxy-only `verify-public-tunnel.ts` fixture:
+
+```sh
+bun scripts/verify-cli.ts --allow-public-test --frp-dir C:/private/verified-frp-0.72.0
+```
+
+It requires the already approved Cloudflare HTTPS routes `axbridge.axsdk.ai` → `http://127.0.0.1:18080` and `connect-axbridge.axsdk.ai` → `http://127.0.0.1:17000`. It refuses occupied ingress ports, changes no Tunnel/DNS/firewall settings, uses production HTTPS configuration and exposes generated owner/connector state plus a synthetic MCP/SQLite app only. Without `--allow-public-test`, the verifier retains its loopback-only profile.
+
+The full public run passed owner authentication/cookie/Origin checks, private-route and invalid-credential denial, actual frp WSS, modern/legacy MCP read/write, incremental SSE, renewal, host restart, parent-only crash cleanup and active-upstream shutdown on unpublish. Exactly one application write remained committed; temporary state/listeners were removed. See [observed evidence and limits](ARCHITECTURE.md#observed-actual-public-host-proof). This is not a persistent service, general client-abort guarantee, browser UI or hosted-client proof.
+
+### Second Windows PC
+
+Use only an explicitly approved SSH target with its host fingerprint verified independently:
+
+```sh
+bun scripts/verify-cross-pc.ts --allow-public-test --frp-dir C:/private/verified-frp-0.72.0 --ssh testuser@second-pc
+```
+
+Run the public verifiers serially: both need the existing ingress ports 18080/17000 and refuse another listener. The second-PC runner uses strict SSH host-key checking, a new owner-private temporary directory, a digest-checked temporary copy of the host Bun, frozen dependency installation with scripts disabled, verified frpc and the real connector CLI. It does not upgrade the remote Bun or change remote accounts/firewall/services. Enrollment/passphrases travel through stdin, not command arguments or copied configuration. The temporary MCP/SQLite app binds only to the second PC's loopback.
+
+On elevated Windows, new private files explicitly receive the current user's ownership and a user-only protected ACL; strict owner validation is not relaxed to accept `Administrators`. A real-filesystem regression covers secure readback and refusal to overwrite an existing private destination.
+
+Connector timing uses a host-authorized relative binding lease, not subtraction of the host's absolute expiry from the connector PC's wall clock. Reservation replies include required `leaseDurationMs`; the connector anchors this conservatively at request-start `performance.now()` and uses a process-local deadline for renewal and local shutdown. Signed/persisted expiry timestamps and host/frps validation are unchanged. Update host and connector together; older tickets without this field fail closed. System clocks and certificate validation are not modified.
+
+Observed second-PC acceptance passed in 245.18 seconds: a real connector and loopback MCP/SQLite server ran on the approved separate Windows machine, reached through the existing public HTTPS/WSS origins. Discovery, one durable write/read, ten incremental progress events, invalid/anonymous denial without upstream contact, credential renewal, connector stop/restart without replay and unpublish denial passed. Temporary state on both machines was removed. The run retained the measured roughly 35–40-second negative clock offset; neither clock was changed. Other clock offsets/drift, independent-network/NAT topologies, browser UI and Claude web/Codex Cloud remain unverified.
+
+Affected regressions passed in two focused runs: 17 passed/1 skipped/97 assertions for private-file, vault and CLI behavior; 18 passed/74 assertions for enrollment/native lifecycle/bindings. Type checking passed. See [exact second-PC evidence](ARCHITECTURE.md#observed-second-pc-acceptance).
 

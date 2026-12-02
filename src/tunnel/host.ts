@@ -108,7 +108,9 @@ export async function startNativeHost(options: NativeHostOptions) {
             if (!registration || registration.ownerId !== credential.principal.id || !credential.bridgeIds.includes(bridgeId)) return new Response(null, { status: 403 });
             const assignment = await bindings.provision(registration, credential), ticket = bindings.ticket(assignment, credential.credentialId);
             if (!ticket) throw new Error('Reservation invalidated');
-            return Response.json(ticket, { headers: { 'cache-control': 'no-store' } });
+            const leaseDurationMs = Math.min(2_147_483_647, credential.expiresAt - Date.now());
+            if (leaseDurationMs <= 0 || credential.revoked.aborted) return new Response(null, { status: 401 });
+            return Response.json({ ...ticket, leaseDurationMs }, { headers: { 'cache-control': 'no-store' } });
           }
           const assignment = BindingAssignmentSchema.parse(body);
           if (!bindings.ticket(assignment, credential.credentialId)) return new Response(null, { status: 403 });

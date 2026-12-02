@@ -44,8 +44,7 @@ export async function launchConnector(config: ConnectorLaunchConfig, secrets: Se
     for (;;) {
       await session.ready;
       status('ready', { role: 'connector', bridgeId: saved.bridgeId, generation: session.assignment.generation });
-      const current = await store.readCredential(); if (!current) throw new Error('Connector credential disappeared');
-      await wait(session, Math.max(1000, current.expiresAt - Date.now() - config.renewalLeadMs), signal);
+      await wait(session, Math.max(1000, session.expiresAtMonotonicMs - performance.now() - config.renewalLeadMs), signal);
       if (signal.aborted) break;
       status('renewing', { role: 'connector', bridgeId: saved.bridgeId });
       try {

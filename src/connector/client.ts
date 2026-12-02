@@ -52,7 +52,7 @@ export async function enrollConnector(options: {
   catch { throw new ConnectorEnrollmentError('unknown'); }
   try {
     protectedIssuerFetch(credential.issuer, options.allowLoopbackHttp);
-    if (credential.expiresAt !== result.expiresAt || credential.expiresAt <= Date.now()) throw new Error('Invalid enrollment credential expiry');
+    if (credential.expiresAt !== result.expiresAt) throw new Error('Invalid enrollment credential expiry');
     const configuration = ConnectorConfigSchema.parse({ role: 'connector', hostOrigin: host, bridgeId: result.bridgeId, connectorId: result.connectorId,
       localEndpoint: options.approvedEndpoint, credentialRef: options.store.credentialRef });
     await options.store.saveEnrollment(configuration, credential); return configuration;

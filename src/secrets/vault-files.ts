@@ -13,10 +13,11 @@ $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 foreach ($path in $request.paths) {
   if ($request.create) {
-    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl = if ($request.create -eq 'directory') { New-Object System.Security.AccessControl.DirectorySecurity } else { New-Object System.Security.AccessControl.FileSecurity }
     $acl.SetOwner($sid)
     $acl.SetAccessRuleProtection($true, $false)
-    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+    $inheritance = if ($request.create -eq 'directory') { 'ContainerInherit,ObjectInherit' } else { 'None' }
+    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', $inheritance, 'None', 'Allow')
     $acl.AddAccessRule($rule)
     Set-Acl -LiteralPath $path -AclObject $acl
   }
@@ -33,7 +34,7 @@ foreach ($path in $request.paths) {
 }
 `;
 
-async function windowsPermissions(paths: string[], create = false) {
+async function windowsPermissions(paths: string[], create: 'directory' | 'file' | false = false) {
   const executable = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const child = Bun.spawn([executable, '-NoProfile', '-NonInteractive', '-Command', aclScript], { stdin: 'pipe', stdout: 'ignore', stderr: 'pipe' });
   const timer = setTimeout(() => child.kill(), 10_000);
@@ -59,7 +60,7 @@ export async function privateDirectory(path: string, create: boolean): Promise<s
   await noLinks(dirname(path));
   if (create) {
     await mkdir(path, { mode: 0o700 }); // Explicit create only. Never take over an existing directory.
-    if (process.platform === 'win32') await windowsPermissions([path], true);
+    if (process.platform === 'win32') await windowsPermissions([path], 'directory');
   }
   await noLinks(path);
   const directory = await realpath(path), stat = await lstat(directory);
@@ -98,7 +99,15 @@ export async function readPrivate(path: string, maximum: number): Promise<Uint8A
 
 export async function writePrivate(path: string, bytes: Uint8Array) {
   const file = await open(path, 'wx', 0o600);
-  try { await file.writeFile(bytes); await file.sync(); } finally { await file.close(); }
+  try {
+    try { await file.writeFile(bytes); await file.sync(); } finally { await file.close(); }
+    // Elevated Windows tokens may otherwise assign BUILTIN\Administrators as the new file's owner.
+    if (process.platform === 'win32') await windowsPermissions([path], 'file');
+  } catch (error) {
+    try { await unlink(path); }
+    catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Private file write cleanup failed'); }
+    throw error;
+  }
 }
 
 export async function syncDirectory(directory: string) {

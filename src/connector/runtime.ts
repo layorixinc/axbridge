@@ -27,14 +27,17 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
   const control = origin(options.controlOrigin, options.allowLoopbackHttp ?? false), tunnel = origin(options.tunnelOrigin, options.allowLoopbackHttp ?? false);
   const configuration = ConnectorConfigSchema.parse(await options.store.read());
   const credential = ConnectorCredentialSchema.parse(await options.store.readCredential());
-  if (credential.expiresAt <= Date.now()) throw new Error('Connector credential expired');
   const directory = await privateDirectory(options.directory, false), lifetime = new AbortController();
   const post = async (path: string, body: unknown) => fetch(control.origin + path, {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${credential.accessToken}` }, body: JSON.stringify(body),
     redirect: 'error', signal: AbortSignal.any([options.signal, AbortSignal.timeout(20_000)]),
   });
   options.signal.throwIfAborted();
-  const ticket = z.object({ assignment: BindingAssignmentSchema.omit({ version: true }), secret: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(await boundedJson(await post('/bindings/reserve', { bridgeId: configuration.bridgeId })));
+  const reservationStarted = performance.now();
+  const ticket = z.object({ assignment: BindingAssignmentSchema.omit({ version: true }), secret: z.string().regex(/^[a-f0-9]{64}$/),
+    leaseDurationMs: z.number().int().positive().max(2_147_483_647) }).strict().parse(await boundedJson(await post('/bindings/reserve', { bridgeId: configuration.bridgeId })));
+  const expiresAtMonotonicMs = reservationStarted + ticket.leaseDurationMs;
+  if (expiresAtMonotonicMs <= performance.now()) throw new Error('Connector lease expired in transit');
   const assignment = ticket.assignment;
   if (assignment.bridgeId !== configuration.bridgeId || assignment.connectorId !== configuration.connectorId) throw new Error('Host assignment mismatch');
   let native: ManagedProcess | undefined, stopped: Promise<void> | undefined, monitor: Timer | undefined, checking = false;
@@ -44,7 +47,8 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
   const target = new URL(configuration.localEndpoint); if (target.hostname === 'localhost') target.hostname = '127.0.0.1';
   const relay = createBridgeProxy({ publicOrigin: configuration.hostOrigin, publicPath: '/mcp', upstream: target.href,
     maxConcurrent: 32, maxBodyBytes: 1_048_576, maxDurationMs: 120_000,
-    authorize: async () => ({ credentialId: credential.credentialId, revoked: lifetime.signal, expiresAt: credential.expiresAt }),
+    authorize: async () => ({ credentialId: credential.credentialId, revoked: lifetime.signal,
+      expiresAt: Date.now() + Math.max(0, expiresAtMonotonicMs - performance.now()) }),
   });
   const authorized = (value: string | undefined) => {
     const expected = Buffer.from(`Bearer ${ticket.secret}`), actual = Buffer.from(value ?? '');
@@ -76,7 +80,7 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
     return stopped;
   };
   const aborted = () => { void stop(1000).catch(() => {}); };
-  const expiry = setTimeout(aborted, Math.min(2_147_483_647, credential.expiresAt - Date.now())); expiry.unref();
+  const expiry = setTimeout(aborted, Math.max(0, expiresAtMonotonicMs - performance.now())); expiry.unref();
   options.signal.addEventListener('abort', aborted, { once: true });
   try {
     options.signal.throwIfAborted();
@@ -106,7 +110,7 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
         void confirmed().then(ok => { if (!ok) aborted(); }, aborted).finally(() => { checking = false; });
       }, 500); monitor.unref();
     }, aborted);
-    return { assignment, ready, closed: closed.promise, stop };
+    return { assignment, expiresAtMonotonicMs, ready, closed: closed.promise, stop };
   } catch (error) { await stop(1000); throw error; }
 }
 
