@@ -5,17 +5,21 @@ import * as z from 'zod/v4';
 import { betterAuth } from 'better-auth';
 import { getMigrations } from 'better-auth/db/migration';
 import { jwt } from 'better-auth/plugins';
-import { oauthProvider } from '@better-auth/oauth-provider';
+import { oauthProvider, verifyOAuthQueryParams } from '@better-auth/oauth-provider';
 import type { SecretStore } from '../secrets/store';
 import { privateDirectory, privatePaths } from '../secrets/vault-files';
 import { isCredentialIssuer } from './records';
 import { IssuerClientSchema } from '../connector/enrollment-records';
 import { IssuerProvisionError, type ConnectorIssuer } from '../connector/issuer';
+import { HostedClientProfileSchema, HOSTED_SCOPES, hostedAuthorizationQuery, type HostedClientProfile, type HostedClientInfo, type HostedConsent } from './hosted-contracts';
 
 const configuration = z.object({ directory: z.string().min(1), issuer: z.string().max(2048).refine(isCredentialIssuer),
   secret: z.string().min(32).max(4096), owner: z.object({ email: z.email().max(254), password: z.string().min(12).max(128) }).strict(),
   ownerResource: z.string().max(2048).refine(isCredentialIssuer), connectorResource: z.string().max(2048).refine(isCredentialIssuer),
   tokenTtlSeconds: z.number().int().min(15).max(600).default(120), initialize: z.boolean(), allowLoopbackHttp: z.boolean().default(false),
+  hostedResources: z.array(z.string().max(2048).refine(isCredentialIssuer)).max(128).default([]),
+  hostedClients: z.array(HostedClientProfileSchema).max(4).default([]),
+  hostedTtlSeconds: z.number().int().min(15).max(600).default(600),
 }).strict();
 const clientSecret = z.object({ clientId: z.string().min(1).max(512), clientSecret: z.string().min(1).max(4096) }).strict();
 const cleanupCapability = z.object({ cookie: z.string().min(1).max(16384), clientId: z.string(), ownerId: z.string(), issuer: z.string() }).strict();
@@ -26,6 +30,8 @@ export interface BetterAuthIdentityOptions {
   directory: string; issuer: string; secret: string; owner: { email: string; password: string };
   ownerResource: string; connectorResource: string; vault: SecretStore; initialize: boolean;
   allowLoopbackHttp?: boolean; tokenTtlSeconds?: number;
+  hostedResources?: readonly string[]; hostedClients?: readonly HostedClientProfile[];
+  hostedTtlSeconds?: number;
 }
 
 /** Trusted in-process composition API. Public HTTP deliberately excludes signup and client administration. */
@@ -61,10 +67,13 @@ export async function openBetterAuthIdentity(input: BetterAuthIdentityOptions) {
       session: { expiresIn: 172800, cookieCache: { enabled: false } },
       rateLimit: { enabled: true, storage: 'database', window: 60, max: 60 },
       plugins: [jwt({ disableSettingJwtHeader: true, jwks: { keyPairConfig: { alg: 'RS256' } }, jwt: { issuer: options.issuer } }),
-        oauthProvider({ loginPage: base.pathname + '/sign-in', consentPage: base.pathname + '/consent',
-          grantTypes: ['client_credentials'], scopes: ['openid', 'bridge:manage', 'bridge:access', 'connector:connect'],
-          resources: [options.ownerResource, options.connectorResource], enforcePerClientResources: true,
-          m2mAccessTokenExpiresIn: 600, accessTokenExpiresIn: 600, scopeExpirations: { 'connector:connect': `${options.tokenTtlSeconds}s` },
+        oauthProvider({ loginPage: base.pathname + '/login', consentPage: base.pathname + '/consent',
+          grantTypes: options.hostedResources.length ? ['client_credentials', 'authorization_code', 'refresh_token'] : ['client_credentials'],
+          scopes: ['openid', 'bridge:manage', 'bridge:access', 'connector:connect', 'offline_access'],
+          resources: [options.ownerResource, options.connectorResource, ...options.hostedResources], enforcePerClientResources: true,
+          m2mAccessTokenExpiresIn: 600, accessTokenExpiresIn: options.hostedTtlSeconds, refreshTokenExpiresIn: 1209600,
+          scopeExpirations: { 'connector:connect': `${options.tokenTtlSeconds}s` },
+          ...(options.hostedResources.length ? { advertisedMetadata: { scopes_supported: [...HOSTED_SCOPES], token_endpoint_auth_methods_supported: ['none', 'client_secret_post'] as ('none' | 'client_secret_post')[] } } : {}),
           allowDynamicClientRegistration: false, allowUnauthenticatedClientRegistration: false,
           clientPrivileges: ({ user }) => Boolean(ownerId && user?.id === ownerId),
         })],
@@ -121,6 +130,41 @@ export async function openBetterAuthIdentity(input: BetterAuthIdentityOptions) {
       try { ownerClient = clientSecret.parse(JSON.parse((await vault.get(ownerClientRef)) ?? 'null')); }
       catch { throw new Error('Private owner client unavailable'); }
     }
+    const hostedClients = new Map<string, HostedClientInfo>();
+    const hostedBusy = new Set<string>();
+    const profileFor = (id: string) => {
+      const profile = options.hostedClients.find(profile => profile.id === id);
+      if (!profile) throw new Error('Unknown reviewed hosted client');
+      return profile;
+    };
+    const ensureHostedClient = async (profileId: string, headers: Headers) => {
+      const profile = profileFor(profileId), reference = `better-auth:hosted-client:${profileId}`;
+      const reviewed = JSON.stringify({ profile, resources: options.hostedResources });
+      const saved = await vault.get(reference);
+      const prior = saved ? z.object({ clientId: z.string(), reviewed: z.string() }).strict().parse(JSON.parse(saved)) : null;
+      if (prior && prior.reviewed !== reviewed) throw new Error('Reviewed hosted client configuration changed');
+      const inventory = await auth.api.getOAuthClients({ headers });
+      if (!inventory) throw new Error('Authenticated client inventory unavailable');
+      const name = `Axbridge ${profile.name} OAuth`;
+      const candidates = inventory.filter(client => prior ? client.client_id === prior.clientId : client.client_name === name);
+      if (candidates.length > 1 || (prior && candidates.length !== 1)) throw new Error('Hosted client recovery is ambiguous');
+      const candidate = candidates[0] ?? await auth.api.adminCreateOAuthClient({ headers, body: {
+        client_name: name, redirect_uris: [...profile.redirectUris], application_type: profile.applicationType,
+        token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'],
+        scope: HOSTED_SCOPES.join(' '), resources: [...options.hostedResources], require_pkce: true, skip_consent: false,
+      } });
+      const actual = z.object({ client_id: z.string(), redirect_uris: z.array(z.string()), token_endpoint_auth_method: z.literal('none'),
+        grant_types: z.array(z.string()), scope: z.string() }).passthrough().parse(candidate);
+      if (JSON.stringify(actual.redirect_uris) !== JSON.stringify(profile.redirectUris)
+        || actual.grant_types.length !== 2 || !['authorization_code', 'refresh_token'].every(grant => actual.grant_types.includes(grant))
+        || actual.scope.split(/\s+/).sort().join(' ') !== [...HOSTED_SCOPES].sort().join(' ')) throw new Error('Hosted client policy changed');
+      await vault.set(reference, JSON.stringify({ clientId: actual.client_id, reviewed }));
+      const info: HostedClientInfo = Object.freeze({ profileId, name: profile.name, clientId: actual.client_id, redirectUris: [...profile.redirectUris] });
+      hostedClients.set(profileId, info);
+      return info;
+    };
+    stage = 'hosted-clients';
+    for (const profile of options.hostedClients) await ensureHostedClient(profile.id, firstSession);
     stage = 'session-cleanup';
     await auth.api.signOut({ headers: firstSession });
     async function owned<T>(operation: () => Promise<T>): Promise<T> {
@@ -168,11 +212,47 @@ export async function openBetterAuthIdentity(input: BetterAuthIdentityOptions) {
         });
       },
     };
-    const reads = new Set([base.pathname + '/jwks', base.pathname + '/.well-known/openid-configuration', base.pathname + '/.well-known/oauth-authorization-server']);
+    const reads = new Set([base.pathname + '/jwks', base.pathname + '/.well-known/openid-configuration', base.pathname + '/.well-known/oauth-authorization-server',
+      ...(options.hostedResources.length ? [base.pathname + '/oauth2/authorize'] : [])]);
     const writes = new Set([base.pathname + '/oauth2/token', base.pathname + '/oauth2/introspect', base.pathname + '/oauth2/revoke',
-      base.pathname + '/sign-in/email', base.pathname + '/sign-out']);
+      base.pathname + '/sign-in/email', base.pathname + '/sign-out', ...(options.hostedResources.length ? [base.pathname + '/oauth2/consent'] : [])]);
     return {
       issuer: options.issuer, connectors,
+      ownerSubject: ownerId,
+      get hostedClients(): readonly HostedClientInfo[] { return [...hostedClients.values()]; },
+      hostedResources: Object.freeze([...options.hostedResources]),
+      isOwnerSession: (headers: Headers) => owned(async () => (await auth.api.getSession({ headers }))?.user.id === ownerId),
+      consentView: (request: Request): Promise<HostedConsent | null> => owned(async () => {
+        if ((await auth.api.getSession({ headers: request.headers }))?.user.id !== ownerId) return null;
+        const continuation = hostedAuthorizationQuery(new URL(request.url).searchParams);
+        if (continuation === null) return null;
+        const params = new URLSearchParams(continuation), signed = new Set(['sig', 'ba_param', ...params.getAll('ba_param')]);
+        const query = new URLSearchParams([...params].filter(([key]) => signed.has(key))).toString();
+        if (!await verifyOAuthQueryParams(query, (await auth.$context).secret)) return null;
+        const verified = new URLSearchParams(query), client = [...hostedClients.values()].find(client => client.clientId === verified.get('client_id'));
+        const resource = verified.get('resource'), redirectUri = verified.get('redirect_uri'), scopes = (verified.get('scope') ?? '').split(/\s+/).filter(Boolean);
+        if (!client || !resource || !options.hostedResources.includes(resource) || !redirectUri || !client.redirectUris.includes(redirectUri)
+          || !scopes.includes('bridge:access') || scopes.some(scope => !(HOSTED_SCOPES as readonly string[]).includes(scope))) return null;
+        await auth.api.getOAuthClientPublic({ headers: request.headers, query: { client_id: client.clientId } });
+        return { query, clientName: client.name, resource, redirectUri, scopes };
+      }),
+      disableHostedClient: (profileId: string) => owned(async () => {
+        const info = hostedClients.get(profileId); if (!info) throw new Error('Unknown reviewed hosted client');
+        await auth.api.adminUpdateOAuthClient({ headers: await administrativeHeaders(), body: { client_id: info.clientId, update: { disabled: true } } });
+      }),
+      resetHostedClient: (profileId: string) => owned(async () => {
+        profileFor(profileId);
+        if (hostedBusy.has(profileId)) throw new Error('Hosted client update in progress');
+        hostedBusy.add(profileId);
+        try {
+          const info = hostedClients.get(profileId), headers = await administrativeHeaders();
+          const inventory = await auth.api.getOAuthClients({ headers });
+          if (!inventory) throw new Error('Authenticated client inventory unavailable');
+          if (info && inventory.some(client => client.client_id === info.clientId)) await auth.api.deleteOAuthClient({ headers, body: { client_id: info.clientId } });
+          await vault.delete(`better-auth:hosted-client:${profileId}`);
+          return await ensureHostedClient(profileId, headers);
+        } finally { hostedBusy.delete(profileId); }
+      }),
       ownerAccessToken: () => owned(() => token(ownerClient, options.ownerResource, 'bridge:manage bridge:access')),
       ownerSessionAccessToken: (headers: Headers) => owned(async () => {
         const session = await auth.api.getSession({ headers });

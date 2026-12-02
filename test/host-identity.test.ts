@@ -6,7 +6,7 @@ import { createVault } from '../src/secrets/vault';
 import { openCredentialStore } from '../src/storage/credential-store';
 import { createCredentialAuthority } from '../src/identity/authority';
 import { LaunchConfigSchema } from '../src/config/launch';
-import { openHostIdentity, createOwnerTokenIssuer, startHostIdentityServer } from '../src/app/host-identity';
+import { openHostIdentity, createHostTokenPolicy, startHostIdentityServer } from '../src/app/host-identity';
 import { startHostListener } from '../src/app/listener';
 import { freePort } from '../src/tunnel/native-http';
 
@@ -25,9 +25,9 @@ test('real owner login creates only reviewed bridge grants and logout stops new 
     const catalog = openCredentialStore(join(root, 'credentials.sqlite')); cleanup.push(() => catalog.close());
     const authority = createCredentialAuthority({ store: catalog, trust: host.trust, jwksFetch: host.jwksFetch, allowLoopbackHttp: true }); cleanup.push(() => authority.close());
     // The public port is not listening: bootstrap proof must use only the pinned local identity component.
-    const issue = await createOwnerTokenIssuer(host.identity, authority, catalog, config.ownerBridgeIds);
+    const policy = await createHostTokenPolicy(host.identity, authority, catalog, config.ownerBridgeIds);
     let ready = false;
-    const server = startHostIdentityServer({ publicOrigin, identity: host.identity, issue, ready: () => ready }); cleanup.push(() => server.close());
+    const server = startHostIdentityServer({ publicOrigin, identity: host.identity, policy, ready: () => ready }); cleanup.push(() => server.close());
     const listener = await startHostListener({ publicOrigin, port, identity: server.url }); cleanup.push(() => listener.close());
     const login = (value: string) => fetch(publicOrigin + '/auth/sign-in/email', { method: 'POST', headers: { origin: publicOrigin, 'content-type': 'application/json' },
       body: JSON.stringify({ email: config.identity.ownerEmail, password: value }) });

@@ -16,6 +16,8 @@ export interface BridgeProxyOptions {
   /** Immutable registered HTTP endpoint on the local frps listener. */
   upstream: string;
   upstreamAuthorization?: string;
+  /** Trusted gateway-owned OAuth resource metadata, when this endpoint is an MCP resource. */
+  resourceMetadataUrl?: string;
   authorize(request: IncomingMessage): BridgeGrant | null | Promise<BridgeGrant | null>;
   maxConcurrent: number;
   maxBodyBytes: number;
@@ -59,6 +61,11 @@ export function createBridgeProxy(options: BridgeProxyOptions): BridgeProxy {
     if (!Number.isSafeInteger(value) || value <= 0) throw new Error('request limits must be positive integers');
   }
   if (options.maxDurationMs > 2_147_483_647) throw new Error('request duration exceeds timer range');
+  if (options.resourceMetadataUrl) {
+    const metadata = new URL(options.resourceMetadataUrl);
+    if (metadata.origin !== origin.origin || metadata.username || metadata.password || metadata.search || metadata.hash
+      || !metadata.pathname.startsWith('/.well-known/oauth-protected-resource/')) throw new Error('Unapproved resource metadata URL');
+  }
 
   const AgentType = target.protocol === 'https:' ? HttpsAgent : Agent;
   const agent = new AgentType({ keepAlive: true, maxSockets: options.maxConcurrent, maxFreeSockets: 2 });
@@ -92,7 +99,8 @@ export function createBridgeProxy(options: BridgeProxyOptions): BridgeProxy {
     },
     async handle(request, response) {
       const reject = (status: number) => {
-        response.writeHead(status, { 'cache-control': 'no-store', connection: 'close' });
+        response.writeHead(status, { 'cache-control': 'no-store', connection: 'close',
+          ...(status === 401 && options.resourceMetadataUrl ? { 'www-authenticate': `Bearer resource_metadata="${options.resourceMetadataUrl}", scope="bridge:access"` } : {}) });
         response.end();
       };
       const raw = request.url ?? '';

@@ -22,6 +22,8 @@ export interface CredentialAuthority extends CredentialVerifier {
   /** Issuer evidence only; callers must still enforce a durable reviewed registration. */
   inspectIssuerToken(use: 'agent' | 'connector', token: string): Promise<VerifiedIssuerToken | null>;
   revoke(credentialId: string): CredentialRecord | null;
+  /** Apply durable revocations to live leases synchronously before owner acknowledgement. */
+  recheck(): void;
   close(): void;
 }
 const claimsSchema = z.object({ iss: z.string(), sub: z.string().min(1).max(512), jti: z.string().min(1).max(256),
@@ -56,11 +58,11 @@ async function boundedJwks(url: string, request: { headers: Headers; method: 'GE
 
 /** Verifies issuer evidence AND current host policy. It never issues credentials or grants anonymous access. */
 export function createCredentialAuthority(options: CredentialAuthorityOptions): CredentialAuthority {
-  const rules = z.array(ruleSchema).min(1).max(16).parse(options.trust);
+  const rules = z.array(ruleSchema).min(1).max(130).parse(options.trust);
   const identities = new Set<string>(), audiences = new Set<string>();
   const shutdown = new AbortController();
   for (const rule of rules) {
-    const identity = JSON.stringify([rule.use, rule.issuer]), audience = JSON.stringify([rule.issuer, rule.audience]);
+    const identity = JSON.stringify([rule.use, rule.issuer, rule.audience]), audience = JSON.stringify([rule.issuer, rule.audience]);
     if (identities.has(identity) || audiences.has(audience)) throw new TypeError('Ambiguous credential trust purpose/audience');
     identities.add(identity); audiences.add(audience);
     for (const value of [rule.issuer, rule.jwksUrl]) if (new URL(value).protocol !== 'https:' && options.allowLoopbackHttp !== true) throw new TypeError('Credential trust requires HTTPS');
@@ -86,7 +88,7 @@ export function createCredentialAuthority(options: CredentialAuthorityOptions): 
     for (const controller of group.values()) controller.abort();
   }
   function invalidateAll() { for (const credentialId of groups.keys()) invalidate(credentialId); }
-  const timer = setInterval(() => {
+  function recheck() {
     try {
       const now = Date.now();
       for (const [credentialId, group] of groups) {
@@ -97,15 +99,18 @@ export function createCredentialAuthority(options: CredentialAuthorityOptions): 
         }
         if (!group.size) groups.delete(credentialId);
       }
-    } catch { invalidateAll(); }
-  }, sweepInterval);
+    } catch (error) { invalidateAll(); throw error; }
+  }
+  const timer = setInterval(() => { try { recheck(); } catch { /* Leases were invalidated; timer stays alive for recovery. */ } }, sweepInterval);
   timer.unref();
   async function inspectIssuerToken(use: 'agent' | 'connector', token: string): Promise<VerifiedIssuerToken | null> {
     if (closed || pending >= maxPending || typeof token !== 'string' || !token || token.length > 16384) return null;
     pending++;
     try {
-      // Unverified iss only selects a pinned rule, never a destination or permission.
-      const untrusted = decodeJwt(token), rule = rules.find(rule => rule.use === use && rule.issuer === untrusted.iss);
+      // Unverified issuer/audience only select an exact pinned rule, never a destination or permission.
+      const untrusted = decodeJwt(token), aud = typeof untrusted.aud === 'string' ? untrusted.aud
+        : Array.isArray(untrusted.aud) && untrusted.aud.length === 1 ? untrusted.aud[0] : undefined;
+      const rule = rules.find(rule => rule.use === use && rule.issuer === untrusted.iss && rule.audience === aud);
       if (!rule) return null;
       const verified = await jwtVerify(token, resolvers.get(rule.jwksUrl)!, { issuer: rule.issuer, audience: rule.audience,
         algorithms: rule.algorithms, typ: 'at+jwt',
@@ -118,6 +123,7 @@ export function createCredentialAuthority(options: CredentialAuthorityOptions): 
   }
   return {
     inspectIssuerToken,
+    recheck,
     async verify(presented: PresentedCredential): Promise<CredentialLease | null> {
       if (closed || presented.use === 'browser') return null;
       let token: string;

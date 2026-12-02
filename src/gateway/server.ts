@@ -72,6 +72,7 @@ export function createGateway(
           const proxy = createBridgeProxy({
             publicOrigin, publicPath: bridgePath(id), upstream: lease.binding.upstream,
             upstreamAuthorization: lease.upstreamAuthorization,
+            resourceMetadataUrl: publicOrigin + '/.well-known/oauth-protected-resource' + bridgePath(id),
             ...limits, authorize: createBridgeAuthorizer(dependencies, lease),
           });
           route = { lease, proxy, invalidated: () => remove(id) };

@@ -13,7 +13,8 @@ const host = z.object({ ...base, role: z.literal('host'), publicOrigin: endpoint
   listenPort: z.number().int().min(1024).max(65535), controlPort: z.number().int().min(1024).max(65535),
   forwardPorts: z.array(z.number().int().min(1024).max(65535)).min(1).max(1024), limits: RouteLimitsSchema,
   ownerBridgeIds: z.array(z.string().refine(isBridgeId)).min(1).max(128),
-  identity: z.object({ ownerEmail: z.email().max(254).toLowerCase(), connectorTtlSeconds: z.number().int().min(15).max(600).default(120) }).strict(),
+  identity: z.object({ ownerEmail: z.email().max(254).toLowerCase(), connectorTtlSeconds: z.number().int().min(15).max(600).default(120),
+    agentTtlSeconds: z.number().int().min(15).max(600).default(600) }).strict(),
 }).strict();
 const connector = z.object({ ...base, role: z.literal('connector'), hostOrigin: endpoint, tunnelOrigin: endpoint, issuer: endpoint,
   localEndpoint: z.string().max(4096).refine(isLocalEndpoint), renewalLeadMs: z.number().int().min(1000).max(60_000).default(30_000),

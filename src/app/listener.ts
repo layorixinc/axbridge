@@ -24,14 +24,15 @@ export async function startHostListener(options: { publicOrigin: string; port: n
     if (closing) { reject(503); return; }
     if (request.headers.host !== expectedHost || request.url?.includes('#')) { reject(403); return; }
     const path = (request.url ?? '').split('?')[0]!;
-    const auth = /^\/auth\/(?:jwks|\.well-known\/(?:openid-configuration|oauth-authorization-server)|oauth2\/(?:token|introspect|revoke)|sign-in\/email|sign-out)$/.test(path)
-      || path === '/owner/access-token';
+    const auth = /^\/auth\/(?:jwks|\.well-known\/(?:openid-configuration|oauth-authorization-server)|oauth2\/(?:token|introspect|revoke|authorize|consent)|sign-in\/email|sign-out|login|consent|access|ui\.(?:js|css))$/.test(path)
+      || /^\/owner\/(?:access-token|hosted-clients\/(?:revoke|reset))$/.test(path)
+      || path === '/.well-known/oauth-authorization-server/auth' || /^\/\.well-known\/oauth-protected-resource\/b\/[a-z0-9-]{1,63}\/mcp$/.test(path);
     const gateway = /^\/b\/[a-z0-9-]{1,63}\/mcp(?:\/cancel)?$/.test(path);
     const binding = /^\/bindings\/(reserve|status|withdraw)$/.test(path);
     const management = path === '/bridges' || /^\/bridges\/[a-z0-9-]{1,63}(?:\/publication)?$/.test(path) || /^\/operations\/[a-f0-9-]{36}$/.test(path);
     const enrollment = path === '/enrollments' || /^\/enrollments\/(redeem|[a-f0-9-]{36}(?:\/revoke)?)$/.test(path) || /^\/connectors\/(renew|abandon)$/.test(path);
     if (!auth && !gateway && !binding && !management && !enrollment) { reject(404); return; }
-    if (auth && request.url?.includes('?')) { reject(400); return; }
+    if (auth && request.url?.includes('?') && !['/auth/oauth2/authorize', '/auth/login', '/auth/consent'].includes(path)) { reject(400); return; }
     if (!auth && !routes) { reject(503); return; }
     if (targets.size >= 64) { reject(429); return; }
     if (!gateway && request.headers['content-length'] && Number(request.headers['content-length']) > 65536) { reject(413); return; }

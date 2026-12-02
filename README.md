@@ -4,7 +4,7 @@ Publish local applications through an authenticated gateway and an outbound conn
 
 ## Module structure and contracts
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. The Windows/Bun development host embeds Better Auth/SQLite, owner initialization/sign-in, scoped bearer issuance, management/enrollment/MCP routing and owned native transport. Actual public HTTPS/WSS and a separate Windows PC's connector/MCP passed isolated acceptance. Persistent production operation, human-facing UI, hosted-client OAuth compatibility and shipping packaging remain separate gates.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. The Windows/Bun development host embeds Better Auth/SQLite, owner initialization/sign-in, scoped bearer issuance, management/enrollment/MCP routing and owned native transport. Actual public HTTPS/WSS and a separate Windows PC's connector/MCP passed isolated acceptance. Owner login/consent/client controls and code/PKCE/refresh/revocation are implemented. Claude web completed OAuth/tool discovery; ChatGPT Plugins completed OAuth/plugin creation. Actual hosted execution failed after connector loss; hosted read/write compatibility is not accepted. Persistent production operation, full management UI and shipping packaging remain separate gates.
 
 ### Development CLI
 
@@ -282,7 +282,7 @@ bun scripts/build-identity-proof.ts --outfile /absolute/path/to/identity-proof.e
 /absolute/path/to/identity-proof.exe --identity-only
 ```
 
-**Composition status:** `bun run start host` embeds this component and its connector adapter. One public HTTP origin serves auth metadata/sign-in, the owner action below, management, enrollment, bindings and MCP. Only auth routes are available while startup is incomplete; application routes activate atomically after native readiness. The separate frp connector ingress is unchanged. Actual public HTTPS/WSS and second-Windows-PC MCP acceptance passed with temporary state; human-facing UI, hosted clients, persistent production operation and shipping packaging remain separate gates.
+**Composition status:** `bun run start host` embeds this component and its connector adapter. One public HTTP origin serves auth metadata/sign-in, owner login/consent/client controls, management, enrollment, bindings and MCP. Only auth routes are available while startup is incomplete; application routes activate atomically after native readiness. The separate frp connector ingress is unchanged. Actual public HTTPS/WSS and second-Windows-PC MCP acceptance passed with temporary state. Hosted OAuth has the separate partial evidence below; persistent production operation, full management UI and shipping packaging remain separate gates.
 
 Historical component-checkpoint checks: 40 tests passed, one case skipped, 222 assertions, and type checking passed. The real native/MCP scenario and compiled identity-only executable both exited successfully and removed temporary state. The subsequent host integration passed 20 affected tests/129 assertions and type checking plus the independent-process CLI scenario; see [exact host evidence and limits](ARCHITECTURE.md#observed-host-integration-proof).
 
@@ -331,3 +331,21 @@ Observed second-PC acceptance passed in 245.18 seconds: a real connector and loo
 
 Affected regressions passed in two focused runs: 17 passed/1 skipped/97 assertions for private-file, vault and CLI behavior; 18 passed/74 assertions for enrollment/native lifecycle/bindings. Type checking passed. See [exact second-PC evidence](ARCHITECTURE.md#observed-second-pc-acceptance).
 
+
+## Owner-only hosted OAuth
+
+The host creates reviewed public clients for Claude web and OpenAI's ChatGPT Plugins surface. After owner sign-in at `/auth/login`, `/auth/access` shows public client IDs and revoke/reset controls. Configure the exact MCP resource URL, manual client ID, no client secret, and `bridge:access offline_access`. The OpenAI test used OAuth without its optional OIDC email/domain-claiming feature. No open DCR, CIMD or arbitrary callback is enabled.
+
+Better Auth owns code/S256 PKCE, signed continuations, consent and refresh rotation. Credential schema v3 associates verified tokens with sticky-revocable clients without storing raw access/refresh tokens. Browser cookies are not agent authentication. MCP resource challenges, pinned resource audiences and owner authorization apply before forwarding.
+
+Focused proof: 22 OAuth/credential/gateway regressions passed (147 assertions); after a live-discovered wrapped-continuation correction, 8 OAuth/host/CLI cases passed (88 assertions), with type checking. Actual browser login, consent and client controls rendered and worked. Claude web completed OAuth and displayed the synthetic read/write tools; ChatGPT Plugins completed OAuth and created its plugin. Subsequent hosted execution attempts failed: the connector had stopped, the bridge was waiting, and an independently authorized request also returned 503. No synthetic commit occurred. This is not hosted read/write acceptance or Codex Cloud execution proof.
+
+The second browser attempt exposed a provider `oauth_query` wrapper rejected by consent handling. A failing HTTP regression now passes after normalization; signature, resource and callback checks remain mandatory, and mixed/nested wrappers are rejected. This correction has HTTP regression proof, not a subsequent successful hosted-client run.
+
+Interactive reproduction requires explicit public opt-in and private stdin:
+
+```sh
+bun scripts/verify-hosted-clients.ts --allow-public-test --frp-dir C:/private/verified-frp-0.72.0
+```
+
+The initial stdin JSON contains `passphrase`, `ownerPassword` and `connectorPassphrase`; never put them in arguments or logs. `receipt` reports only synthetic data, token counts and role events; `q` stops owned resources. This fixture uses 600-second connector credentials and 90-second hosted tokens. It does not auto-restart a failed connector or certify continuous operation. Observed temporary local state/listeners and cloud connector/plugin registrations were removed; existing Cloudflare/DNS settings were unchanged.

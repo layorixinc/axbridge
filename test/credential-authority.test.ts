@@ -169,3 +169,25 @@ test('unsafe trust configuration, JWKS redirects and oversized JWKS fail closed'
   expect(await redirect.verify(await redirect.mint())).toBeNull(); expect(redirect.contacts()).toBe(1);
   const large = await fixture({ jwks: 'oversize' }); large.store.register(large.definition()); expect(await large.verify(await large.mint())).toBeNull();
 });
+
+test('distinct pinned bridge audiences share an issuer without widening token audience or purpose', async () => {
+  const f = await fixture(), beta = 'https://bridge.example/b/beta/mcp';
+  const authority = createCredentialAuthority({ store: f.store, trust: [...f.trust, { ...f.trust[0]!, audience: beta }], allowLoopbackHttp: true });
+  cleanup.push(() => authority.close());
+  const record = f.definition({ credentialId: 'beta-token', tokenId: 'beta-jti', audience: beta, capabilities: ['bridge:access'], bridgeIds: ['beta'] });
+  f.store.register(record);
+  const token = await f.mint({ aud: beta, jti: 'beta-jti', scope: 'bridge:access' });
+  expect((await authority.verify({ use: 'agent', authorization: `Bearer ${token}` }))?.bridgeIds).toEqual(['beta']);
+  expect(await authority.verify({ use: 'connector', token })).toBeNull();
+  expect(await authority.verify({ use: 'agent', authorization: `Bearer ${await f.mint({ aud: [beta, 'urn:axbridge:agent'], jti: 'beta-jti' })}` })).toBeNull();
+  expect(await authority.verify({ use: 'agent', authorization: `Bearer ${await f.mint({ aud: 'https://untrusted.example/mcp', jti: 'beta-jti' })}` })).toBeNull();
+});
+
+test('durable hosted revocation synchronously invalidates active access before acknowledgement', async () => {
+  const f = await fixture(), record = f.definition({ capabilities: ['bridge:access'] });
+  f.store.hosted.register('reviewed-public-client', record);
+  const lease = await f.verify(await f.mint({ scope: 'bridge:access' })); expect(lease).not.toBeNull();
+  f.store.hosted.revoke('reviewed-public-client'); f.authority.recheck();
+  expect(lease!.revoked.aborted).toBe(true);
+  expect(await f.verify(await f.mint({ scope: 'bridge:access' }))).toBeNull();
+});

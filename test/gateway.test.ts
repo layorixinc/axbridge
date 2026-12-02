@@ -66,6 +66,7 @@ test('a different principal cannot mutate the owner bridge even with a forged ac
   f.credentials.set('Bearer stranger', { ...f.owner, credentialId: 'stranger', principal: { id: 'stranger' } });
   const response = await fetch(f.url, { method: 'POST', headers: { ...headers, authorization: 'Bearer stranger', 'x-user-id': 'owner' } });
   expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toBe('Bearer resource_metadata="https://gateway.test/.well-known/oauth-protected-resource/b/alpha/mcp", scope="bridge:access"');
   expect(f.state.contacts).toBe(0);
   expect(f.state.mutations).toBe(0);
 });

@@ -14,7 +14,7 @@ import { createProcessSupervisor } from '../runtime/supervisor';
 import { startHostGateway } from './host';
 import { startHostListener } from './listener';
 import { closeResources, launchAssets, markInitialized, stateDirectory, status } from './launch-state';
-import { openHostIdentity, createOwnerTokenIssuer, startHostIdentityServer } from './host-identity';
+import { openHostIdentity, createHostTokenPolicy, startHostIdentityServer } from './host-identity';
 
 export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket, initialize: boolean, signal: AbortSignal) {
   const resources: Array<() => unknown | Promise<unknown>> = [];
@@ -28,11 +28,11 @@ export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket
     const embedded = await openHostIdentity(config, state, vault, initialize, secrets.ownerPassword); resources.push(() => embedded.identity.close());
     const authority = createCredentialAuthority({ store: credentials, trust: embedded.trust, jwksFetch: embedded.jwksFetch,
       allowLoopbackHttp: config.development }); resources.push(() => authority.close());
-    const issue = await createOwnerTokenIssuer(embedded.identity, authority, credentials, config.ownerBridgeIds);
+    const policy = await createHostTokenPolicy(embedded.identity, authority, credentials, config.ownerBridgeIds);
     if (initialize) {
       await markInitialized(state, 'host'); status('initialized', { role: 'host' }); return;
     }
-    const authentication = startHostIdentityServer({ publicOrigin: config.publicOrigin, identity: embedded.identity, issue, ready: () => ready });
+    const authentication = startHostIdentityServer({ publicOrigin: config.publicOrigin, identity: embedded.identity, policy, ready: () => ready });
     resources.push(() => authentication.close());
     listener = await startHostListener({ publicOrigin: config.publicOrigin, port: config.listenPort, identity: authentication.url });
     resources.push(() => listener!.close());
