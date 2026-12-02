@@ -1,5 +1,6 @@
 import type { BindingAssignment } from '../bridge/model';
 import type { ConnectorConfig } from '../config/connector';
+import type { ConnectorFailure } from '../connector/failure';
 
 export interface ConnectorSession {
   readonly assignment: BindingAssignment;
@@ -7,8 +8,8 @@ export interface ConnectorSession {
   readonly expiresAtMonotonicMs: number;
   /** Authenticated host binding acknowledgement, not merely a local frpc process start. */
   readonly ready: Promise<void>;
-  /** Resolves after local process/relay cleanup, including spontaneous disconnect. */
-  readonly closed: Promise<void>;
+  /** Typed reason, resolved only after local process/relay cleanup. */
+  readonly closed: Promise<ConnectorFailure>;
   stop(graceMs: number): Promise<void>;
 }
 

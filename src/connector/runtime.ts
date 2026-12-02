@@ -11,7 +11,8 @@ import { BindingAssignmentSchema, ConnectorCredentialSchema } from '../wire/cont
 import { ConnectorConfigSchema } from '../config/connector';
 import { createBridgeProxy } from '../transport/bridge-proxy';
 import { frpProxyName } from '../tunnel/admission';
-import { boundedJson, probeProof, until } from '../tunnel/native-http';
+import { probeProof, until } from '../tunnel/native-http';
+import { ConnectorFailure, connectorFailure, connectorJson, fetchConnector, type ConnectorFailurePhase } from './failure';
 
 export interface NativeConnectorOptions {
   store: ConnectorStore; assets: NativeAssets; supervisor: ProcessSupervisor; directory: string;
@@ -28,21 +29,22 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
   const configuration = ConnectorConfigSchema.parse(await options.store.read());
   const credential = ConnectorCredentialSchema.parse(await options.store.readCredential());
   const directory = await privateDirectory(options.directory, false), lifetime = new AbortController();
-  const post = async (path: string, body: unknown) => fetch(control.origin + path, {
+  const post = async (path: string, body: unknown, phase: ConnectorFailurePhase) => fetchConnector(control.origin + path, {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${credential.accessToken}` }, body: JSON.stringify(body),
-    redirect: 'error', signal: AbortSignal.any([options.signal, AbortSignal.timeout(20_000)]),
-  });
+    redirect: 'error', signal: AbortSignal.any([options.signal, lifetime.signal, AbortSignal.timeout(20_000)]),
+  }, phase, options.signal);
   options.signal.throwIfAborted();
   const reservationStarted = performance.now();
-  const ticket = z.object({ assignment: BindingAssignmentSchema.omit({ version: true }), secret: z.string().regex(/^[a-f0-9]{64}$/),
-    leaseDurationMs: z.number().int().positive().max(2_147_483_647) }).strict().parse(await boundedJson(await post('/bindings/reserve', { bridgeId: configuration.bridgeId })));
+  const parsed = z.object({ assignment: BindingAssignmentSchema.omit({ version: true }), secret: z.string().regex(/^[a-f0-9]{64}$/),
+    leaseDurationMs: z.number().int().positive().max(2_147_483_647) }).strict().safeParse(await connectorJson(await post('/bindings/reserve', { bridgeId: configuration.bridgeId }, 'reserve'), 'reserve'));
+  if (!parsed.success) throw new ConnectorFailure('invalid_control_response', 'reserve');
+  const ticket = parsed.data;
   const expiresAtMonotonicMs = reservationStarted + ticket.leaseDurationMs;
-  if (expiresAtMonotonicMs <= performance.now()) throw new Error('Connector lease expired in transit');
+  if (expiresAtMonotonicMs <= performance.now()) throw new ConnectorFailure('credential_expired', 'credential');
   const assignment = ticket.assignment;
-  if (assignment.bridgeId !== configuration.bridgeId || assignment.connectorId !== configuration.connectorId) throw new Error('Host assignment mismatch');
+  if (assignment.bridgeId !== configuration.bridgeId || assignment.connectorId !== configuration.connectorId) throw new ConnectorFailure('invalid_control_response', 'reserve');
   let native: ManagedProcess | undefined, stopped: Promise<void> | undefined, monitor: Timer | undefined, checking = false;
-  const closed = Promise.withResolvers<void>();
-  void closed.promise.catch(() => {});
+  const closed = Promise.withResolvers<ConnectorFailure>();
   const tokenFile = join(directory, `frpc-${crypto.randomUUID()}.jwt`), configFile = join(directory, `frpc-${crypto.randomUUID()}.json`);
   const target = new URL(configuration.localEndpoint); if (target.hostname === 'localhost') target.hostname = '127.0.0.1';
   const relay = createBridgeProxy({ publicOrigin: configuration.hostOrigin, publicPath: '/mcp', upstream: target.href,
@@ -61,7 +63,7 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
     request.headers.host = new URL(configuration.hostOrigin).host;
     void relay.handle(request, response).catch(() => response.destroy());
   });
-  const stop = (graceMs: number): Promise<void> => {
+  const close = (reason: ConnectorFailure, graceMs = 1000): Promise<void> => {
     if (stopped) return stopped;
     lifetime.abort(); relay.unpublish(); clearInterval(monitor); clearTimeout(expiry);
     options.signal.removeEventListener('abort', aborted);
@@ -76,11 +78,12 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
       // Revoked credentials may no longer authorize withdrawal. Host sweep owns quarantine cleanup.
       for (const path of [tokenFile, configFile]) { try { await unlink(path); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; } }
     })();
-    void stopped.then(closed.resolve, closed.reject);
+    void stopped.then(() => closed.resolve(reason), () => closed.resolve(new ConnectorFailure('cleanup_failed', 'shutdown')));
     return stopped;
   };
-  const aborted = () => { void stop(1000).catch(() => {}); };
-  const expiry = setTimeout(aborted, Math.max(0, expiresAtMonotonicMs - performance.now())); expiry.unref();
+  const stop = (graceMs: number) => close(new ConnectorFailure('stopped', 'shutdown'), graceMs);
+  const aborted = () => { void close(new ConnectorFailure('stopped', 'shutdown')).catch(() => {}); };
+  const expiry = setTimeout(() => { void close(new ConnectorFailure('credential_expired', 'credential')).catch(() => {}); }, Math.max(0, expiresAtMonotonicMs - performance.now())); expiry.unref();
   options.signal.addEventListener('abort', aborted, { once: true });
   try {
     options.signal.throwIfAborted();
@@ -97,21 +100,35 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
     const executable = await options.assets.resolve('frpc');
     if (executable.version !== '0.72.0') throw new Error('Unsupported native frp version');
     const confirmed = async () => {
-      const status = z.object({ ready: z.boolean() }).strict().parse(await boundedJson(await post('/bindings/status', { version: 1, ...assignment })));
-      return status.ready;
+      const result = z.object({ ready: z.boolean() }).strict().safeParse(await connectorJson(await post('/bindings/status', { version: 1, ...assignment }, 'status'), 'status'));
+      if (!result.success) throw new ConnectorFailure('invalid_control_response', 'status');
+      return result.data.ready;
     };
-    native = await options.supervisor.start(executable, ['-c', configFile], signal => until(confirmed, signal), lifetime.signal, [tokenFile, configFile]);
-    const ready = native.ready;
-    void native.exited.then(() => { void stop(1000).catch(() => {}); });
+    let startupFailure: ConnectorFailure | undefined;
+    const startup = new AbortController();
+    native = await options.supervisor.start(executable, ['-c', configFile], signal => until(async () => {
+      try { return await confirmed(); }
+      catch (error) {
+        const reason = connectorFailure(error, 'status');
+        if (!reason.retryable) { startupFailure = reason; startup.abort(); }
+        throw reason;
+      }
+    }, AbortSignal.any([signal, startup.signal])), lifetime.signal, [tokenFile, configFile]);
+    const ready = native.ready.catch(async () => {
+      await close(startupFailure ?? new ConnectorFailure('native_startup_failed', 'native'));
+      throw await closed.promise;
+    });
+    void native.exited.then(() => { void close(startupFailure ?? new ConnectorFailure('native_exited', 'native')).catch(() => {}); });
     void ready.then(() => {
       if (lifetime.signal.aborted) return;
       monitor = setInterval(() => {
         if (checking || lifetime.signal.aborted) return; checking = true;
-        void confirmed().then(ok => { if (!ok) aborted(); }, aborted).finally(() => { checking = false; });
+        void confirmed().then(ok => { if (!ok) void close(new ConnectorFailure('binding_unavailable', 'status')).catch(() => {}); },
+          error => { void close(connectorFailure(error, 'status')).catch(() => {}); }).finally(() => { checking = false; });
       }, 500); monitor.unref();
-    }, aborted);
+    }, () => {});
     return { assignment, expiresAtMonotonicMs, ready, closed: closed.promise, stop };
-  } catch (error) { await stop(1000); throw error; }
+  } catch (error) { await close(connectorFailure(error, 'native')); throw await closed.promise; }
 }
 
 /** Caller renews/persists through the existing enrollment client first. Never reuse the old session. */

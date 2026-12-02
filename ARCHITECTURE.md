@@ -504,3 +504,25 @@ Hosted execution did not pass. Claude reported disconnected MCP and 503; ChatGPT
 
 The wrapped-continuation fix has real-provider HTTP regression proof, not a subsequent passing hosted run. Codex Cloud tool execution, continuous operation, general multi-user authorization and shipped packaging remain unverified. Owned temporary local runtime state and temporary cloud registrations were removed. Existing Cloudflare/DNS/services and real application data were not changed.
 
+
+## Connector recovery contract
+
+Scope: repair the proven single-health-failure terminal path, not the historical unknown first fault or hosted-client acceptance. The host retains immediate binding invalidation on a failed native probe; no liveness grace period weakens credential/policy revocation. A disconnected connector closes its old native process and relay before recovery, then obtains a fresh machine grant through the existing registered-client/rotation authority and requests a new generation. Only transport connections and reviewed credential rotation are retried; application HTTP requests and writes are never queued or replayed.
+
+`ConnectorSession.closed` carries a safe typed failure code and phase after cleanup. Network/timeout, HTTP 429/5xx, lost binding, native exit and native startup failure are recoverable. HTTP 401/403, invalid control responses, rejected protocol/configuration, credential expiry and unconfirmed local cleanup are terminal. Published/owner/connector checks precede allocation; unpublished policy returns 403, while a missing binding or quarantined allocation returns 503 only after authorization checks. A fresh grant cannot bypass revoked enrollment or publication policy.
+
+The composition owns bounded attempts (five, with abortable 2/4/8/16-second retry delays and a 2-second pause before outage recovery), cancellation and scheduled renewal. The initial 1/2/4/8-second policy exhausted its budget just before a real 20-second host restart finished; the revised bounded policy allows that observed startup window. Each retry revalidates host identity and registration; ambiguous local credential persistence is terminal. Credential rotation retries explicitly mint a fresh machine grant and use the existing durable registration path, not replay a business mutation. Structured events contain only allowlisted code, phase, HTTP status, attempt and generation; no exception text, upstream payload, token, secret or arbitrary destination enters diagnostics.
+
+Acceptance: deterministic policy regressions for transport recovery, terminal authorization and cleanup, retry exhaustion and cancellation. Then isolated real Windows/Bun/frps/frpc proof of one failed status request, actual native loss, new-generation recovery, exactly-once app writes, and terminal revocation/unpublish. Existing Cloudflare configuration and private apps stay untouched. Cleanup must handle an already exited child without hiding its failure behind EPIPE. Other product gates remain separate.
+
+
+### Observed bounded-recovery proof
+
+The prescribed planning/design → TDD → live verification sequence was followed. Ten focused regressions passed (35 assertions); within that group, red-first cases caught missing cleanup-failure diagnostics and cancellation not reaching a real in-flight issuer HTTP request. The final retry-budget case passed with the revised five-attempt 2/4/8/16-second policy, and type checking passed. A focused related group had 41 passes and one invalid legacy migration fixture; the fixture was corrected to remove v3 tables before declaring v1, and that migration case passed without changing production migration behavior.
+
+The real Windows/Bun 1.4.2/frp 0.72.0 CLI completed 18 checks through the existing public HTTPS/WSS routes in 326.06 seconds. One deliberately injected real HTTP 503 was delivered only after secure staging/atomic marker publication. The exact temporary-cache frpc executable was separately terminated. Each recovered into a newly confirmed generation, and a real host restart recovered after the bounded timing adjustment. No old native/relay context was reused.
+
+Actual MCP discovery/read/write/incremental SSE, normal renewal and legacy read passed. Mutation handler calls and durable rows both remained exactly one across all recovery scenarios. Unpublish terminated active work and rejected new requests; revoked enrollment ended the CLI rather than restoring access. Forced connector-parent death cleaned native credential artifacts. Synthetic secrets were absent from collected diagnostics; temporary state/assets were removed and ingress ports 18080/17000 were confirmed closed. No Cloudflare/DNS/private-app changes were made.
+
+These checks certify the finite exercised same-PC public recovery scenario, not the historical first spontaneous trigger, independent-network/second-PC recovery, actual hosted-client execution, unbounded outages, continuous operation or shipping packaging. Exhausting the retry budget remains a terminal, fail-closed outcome.
+

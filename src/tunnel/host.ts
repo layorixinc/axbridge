@@ -105,15 +105,22 @@ export async function startNativeHost(options: NativeHostOptions) {
           const body = await request.json();
           if (url.pathname === '/bindings/reserve') {
             const { bridgeId } = reserveSchema.parse(body), registration = options.bridges.get(bridgeId);
-            if (!registration || registration.ownerId !== credential.principal.id || !credential.bridgeIds.includes(bridgeId)) return new Response(null, { status: 403 });
-            const assignment = await bindings.provision(registration, credential), ticket = bindings.ticket(assignment, credential.credentialId);
-            if (!ticket) throw new Error('Reservation invalidated');
+            if (!registration || registration.ownerId !== credential.principal.id || !credential.bridgeIds.includes(bridgeId) || !credential.capabilities.includes('connector:connect')
+              || registration.desiredState !== 'published') return new Response(null, { status: 403 });
+            const assignment = await bindings.provision(registration, credential).catch(() => null);
+            if (!assignment) return Response.json({ code: 'binding_unavailable' }, { status: 503 });
+            const ticket = bindings.ticket(assignment, credential.credentialId);
+            if (!ticket) return Response.json({ code: 'binding_lost' }, { status: 503 });
             const leaseDurationMs = Math.min(2_147_483_647, credential.expiresAt - Date.now());
             if (leaseDurationMs <= 0 || credential.revoked.aborted) return new Response(null, { status: 401 });
             return Response.json({ ...ticket, leaseDurationMs }, { headers: { 'cache-control': 'no-store' } });
           }
           const assignment = BindingAssignmentSchema.parse(body);
-          if (!bindings.ticket(assignment, credential.credentialId)) return new Response(null, { status: 403 });
+          const registration = options.bridges.get(assignment.bridgeId);
+          if (!registration || registration.ownerId !== credential.principal.id || !credential.bridgeIds.includes(assignment.bridgeId)
+            || !credential.capabilities.includes('connector:connect') || registration.connectorId !== assignment.connectorId || registration.desiredState !== 'published')
+            return new Response(null, { status: 403 });
+          if (!bindings.ticket(assignment, credential.credentialId)) return Response.json({ code: 'binding_lost' }, { status: 503 });
           if (url.pathname === '/bindings/status') {
             const ready = await bindings.confirm(assignment);
             return Response.json({ ready }, { headers: { 'cache-control': 'no-store' } });

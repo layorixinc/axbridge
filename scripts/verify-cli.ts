@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseArgs } from 'node:util';
@@ -13,9 +13,10 @@ import { OperationReceiptSchema } from '../src/wire/contracts';
 
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 const { values } = parseArgs({ args: process.argv.slice(2), strict: true, allowPositionals: false,
-  options: { 'frp-dir': { type: 'string' }, 'allow-public-test': { type: 'boolean', default: false } } });
+  options: { 'frp-dir': { type: 'string' }, 'allow-public-test': { type: 'boolean', default: false }, 'recovery-test': { type: 'boolean', default: false } } });
 if (!values['frp-dir'] || process.platform !== 'win32') throw new Error('Windows and --frp-dir with verified frp 0.72.0 are required');
 const publicTest = values['allow-public-test'];
+const recoveryTest = values['recovery-test'];
 const release = resolve(values['frp-dir']), root = await mkdtemp(join(tmpdir(), 'axbridge-cli-proof-'));
 const sensitive: string[] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
 const [ownerPassword, hostPassphrase, connectorPassphrase] = sensitive as [string, string, string];
@@ -24,7 +25,8 @@ const cleanups: Array<() => unknown | Promise<unknown>> = [];
 const main = resolve(import.meta.dir, '../src/main.ts');
 const signal = () => new AbortController().signal;
 const passed = (test: string) => console.log(JSON.stringify({ test, passed: true }));
-const traces: Array<{ pid: number; startedAt: number; events: Array<{ event: string; generation?: number; elapsedMs?: number }> }> = [];
+type RoleEvent = { event: string; generation?: number; elapsedMs?: number; code?: string; phase?: string; httpStatus?: number };
+const traces: Array<{ pid: number; startedAt: number; events: RoleEvent[] }> = [];
 const mcpRequests: Array<{ method: string; path: string; session: boolean; status?: number }> = [];
 let inspectFailure: (() => Promise<unknown>) | undefined;
 async function forceParent(child: ReturnType<typeof Bun.spawn>) {
@@ -33,9 +35,12 @@ async function forceParent(child: ReturnType<typeof Bun.spawn>) {
   assert(await killer.exited === 0, 'OS parent-only termination failed'); await child.exited;
 }
 function launch(config: string, packet: object, initialize = false) {
-  const child = Bun.spawn([process.execPath, main, basename(config).startsWith('connector') ? 'connector' : 'host', '--config', config, '--secrets-stdin', ...(initialize ? ['--init'] : [])], { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
+  const isConnector = basename(config).startsWith('connector');
+  const child = Bun.spawn([process.execPath, ...(isConnector && recoveryTest ? ['--preload', resolve(import.meta.dir, 'fixtures/connector-status-outage.ts')] : []),
+    main, isConnector ? 'connector' : 'host', '--config', config, '--secrets-stdin', ...(initialize ? ['--init'] : [])],
+    { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: { ...process.env, AXBRIDGE_RECOVERY_TRIGGER: join(root, 'config/status-outage.once') } });
   children.push(child); child.stdin.write(JSON.stringify(packet) + '\n'); child.stdin.flush();
-  const events: Array<{ event: string; generation?: number; elapsedMs?: number }> = [], started = performance.now();
+  const events: RoleEvent[] = [], started = performance.now();
   traces.push({ pid: child.pid, startedAt: Date.now(), events });
   const collect = async (stream: ReadableStream<Uint8Array>, structured: boolean) => {
     const decoder = new TextDecoder(); let buffered = '', total = 0;
@@ -44,8 +49,10 @@ function launch(config: string, packet: object, initialize = false) {
       assert(total < 65536, 'CLI diagnostics unbounded'); output.push(text); buffered += text;
       while (buffered.includes('\n')) { const end = buffered.indexOf('\n'), line = buffered.slice(0, end); buffered = buffered.slice(end + 1);
         if (structured && line.trim()) {
-          const parsed = z.object({ event: z.string(), generation: z.number().optional() }).passthrough().parse(JSON.parse(line));
-          events.push({ event: parsed.event, ...(parsed.generation ? { generation: parsed.generation } : {}), elapsedMs: Math.round(performance.now() - started) });
+          const parsed = z.object({ event: z.string(), generation: z.number().optional(), code: z.string().optional(), phase: z.string().optional(), httpStatus: z.number().optional() }).passthrough().parse(JSON.parse(line));
+          events.push({ event: parsed.event, ...(parsed.generation ? { generation: parsed.generation } : {}),
+            ...(parsed.code ? { code: parsed.code } : {}), ...(parsed.phase ? { phase: parsed.phase } : {}),
+            ...(parsed.httpStatus === undefined ? {} : { httpStatus: parsed.httpStatus }), elapsedMs: Math.round(performance.now() - started) });
         }
       }
     }
@@ -60,7 +67,12 @@ function launch(config: string, packet: object, initialize = false) {
     const exit = await Promise.race([child.exited, Bun.sleep(30_000).then(() => { throw new Error('CLI exit deadline'); })]); await collected;
     assert(exit === expected, 'Unexpected CLI exit code: ' + exit + '; events=' + events.map(e => e.event).join(','));
   }
-  async function stop() { child.stdin.write('q\n'); child.stdin.flush(); await exited(0); }
+  async function stop() {
+    if (child.exitCode === null && !events.some(e => e.event === 'failed' || e.event === 'stopped')) {
+      try { child.stdin.write('q\n'); child.stdin.flush(); } catch { /* exited() retains and checks the actual exit outcome. */ }
+    }
+    await exited(0);
+  }
   return { child, events, collected, event, exited, stop };
 }
 async function noArtifacts(state: string) {
@@ -138,14 +150,14 @@ try {
   await boundedJson(await manage('/bridges', { version: 1, requestId: crypto.randomUUID(), bridgeId: 'alpha' }));
   const publication = OperationReceiptSchema.parse(await boundedJson(await manage('/bridges/alpha/publication', { version: 1, requestId: crypto.randomUUID(), bridgeId: 'alpha', expectedRevision: 1, desiredState: 'published' })));
   await until(async () => OperationReceiptSchema.parse(await boundedJson(await manage('/operations/' + publication.operationId))).phase === 'applied', signal());
-  const invitation = z.object({ enrollmentToken: z.string() }).passthrough().parse(await boundedJson(await manage('/enrollments', { version: 1, requestId: crypto.randomUUID(), bridgeId: 'alpha', ttlSeconds: 60 }))); sensitive.push(invitation.enrollmentToken);
+  const invitation = z.object({ operationId: z.uuid(), enrollmentToken: z.string() }).passthrough().parse(await boundedJson(await manage('/enrollments', { version: 1, requestId: crypto.randomUUID(), bridgeId: 'alpha', ttlSeconds: 60 }))); sensitive.push(invitation.enrollmentToken);
   const db = new Database(join(root, 'mcp.sqlite')); db.exec('CREATE TABLE commits (id TEXT PRIMARY KEY)'); cleanups.push(() => db.close());
   const count = () => db.query<{ count: number }, []>('SELECT COUNT(*) AS count FROM commits').get()!.count;
   const result = () => ({ content: [{ type: 'text' as const, text: JSON.stringify({ count: count() }) }], structuredContent: { count: count() } });
-  let streamsAborted = 0;
+  let streamsAborted = 0, commitCalls = 0;
   const handler = createMcpHandler(() => { const mcp = new McpServer({ name: 'cli-proof', version: '1.0.0' });
     mcp.registerTool('read_count', { description: 'Read synthetic committed count', inputSchema: z.object({}) }, result);
-    mcp.registerTool('commit', { description: 'Commit once in temporary SQLite', inputSchema: z.object({ id: z.string() }) }, ({ id }) => { db.query('INSERT OR IGNORE INTO commits VALUES (?)').run(id); return result(); });
+    mcp.registerTool('commit', { description: 'Commit once in temporary SQLite', inputSchema: z.object({ id: z.string() }) }, ({ id }) => { commitCalls++; db.query('INSERT OR IGNORE INTO commits VALUES (?)').run(id); return result(); });
     mcp.registerTool('work', { description: 'Stream synthetic progress without changing data', inputSchema: z.object({ steps: z.number().int().min(1).max(100) }) }, async ({ steps }, ctx) => {
       ctx.mcpReq.signal.addEventListener('abort', () => { streamsAborted++; }, { once: true });
       for (let n = 0; n < steps && !ctx.mcpReq.signal.aborted; n++) {
@@ -191,18 +203,36 @@ try {
   } finally { await legacy.close(); }
   const anonymous = await fetch(publicOrigin + '/b/alpha/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); assert(anonymous.status === 401, 'Anonymous MCP accepted'); await anonymous.body?.cancel();
   await connector.event('ready', ready.generation + 1); assert(count() === 1, 'Renewal replayed an app write'); passed('real-cli-enrollment-mcp-read-write-and-renewal');
+  if (recoveryTest) {
+    const before = connector.events.findLast(e => e.event === 'ready')!.generation!;
+    const stagedOutage = join(configDirectory, 'status-outage.pending');
+    await writePrivate(stagedOutage, Buffer.from('503'));
+    await rename(stagedOutage, join(configDirectory, 'status-outage.once'));
+    await connector.event('recovery_fault'); await connector.event('ready', before + 1);
+    assert(connector.events.some(e => e.event === 'disconnected' && e.code === 'control_unavailable' && e.httpStatus === 503), 'Status outage reason was lost');
+    assert(z.object({ count: z.literal(1) }).parse((await mcp.callTool({ name: 'read_count', arguments: {} })).structuredContent).count === 1 && commitCalls === 1, 'Status recovery replayed a mutation or lost app access');
+    passed('single-http-503-recovers-new-generation-without-write-replay');
+    const generation = connector.events.findLast(e => e.event === 'ready')!.generation!;
+    const ownedExecutable = join(connectorState, 'native-cache', 'frpc-0.72.0.exe').replaceAll("'", "''");
+    const killer = Bun.spawn([join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      '-NoProfile', '-NonInteractive', '-Command', `$p=@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq '${ownedExecutable}' }); if($p.Count -ne 1){throw 'Owned native target not unique'}; Stop-Process -Id $p[0].ProcessId -Force`], { stdout: 'ignore', stderr: 'pipe' });
+    assert(await killer.exited === 0, 'Failed to terminate the exact fixture-owned frpc');
+    await connector.event('ready', generation + 1);
+    assert(z.object({ count: z.literal(1) }).parse((await mcp.callTool({ name: 'read_count', arguments: {} })).structuredContent).count === 1 && commitCalls === 1, 'Native recovery replayed a mutation or lost app access');
+    passed('actual-owned-native-loss-recovers-new-generation-without-write-replay');
+  }
   await connector.stop(); await noArtifacts(connectorState); await until(() => portClosed(forwardPort), signal()); passed('orderly-connector-shutdown');
   connector = launch(connectorFile, { passphrase: connectorPassphrase }); await connector.event('ready');
   const connectorFiles = await readdir(join(connectorState, 'native-owned'));
   for (const name of connectorFiles.filter(n => n.endsWith('.jwt'))) sensitive.push(await readFile(join(connectorState, 'native-owned', name), 'utf8'));
   await forceParent(connector.child); await noArtifacts(connectorState); await until(() => portClosed(forwardPort), signal()); passed('forced-connector-death-removes-native-secret-artifacts');
-  connector = launch(connectorFile, { passphrase: connectorPassphrase }); await connector.event('ready');
-  await forceParent(host.child); await noArtifacts(hostState); await until(() => portClosed(controlPort), signal()); await connector.exited(1); await noArtifacts(connectorState);
-  passed('forced-host-death-fails-closed-and-cleans-artifacts');
+  connector = launch(connectorFile, { passphrase: connectorPassphrase }); const beforeHostLoss = await connector.event('ready');
+  await forceParent(host.child); await noArtifacts(hostState); await until(() => portClosed(controlPort), signal());
+  await connector.event('reconnecting'); await noArtifacts(connectorState);
+  passed('forced-host-loss-fails-closed-before-recovery');
   host = launch(hostFile, { passphrase: hostPassphrase }); await host.event('listening');
-  const waiting = z.object({ desiredState: z.literal('published'), connection: z.literal('waiting') }).passthrough().parse(await boundedJson(await manage('/bridges/alpha'))); assert(waiting.connection === 'waiting', 'Restart restored stale readiness');
   await signInOwner(); passed('host-process-restart-preserves-owner-account-issuer-keys-and-scoped-access');
-  connector = launch(connectorFile, { passphrase: connectorPassphrase }); await connector.event('ready');
+  await connector.event('ready', beforeHostLoss.generation! + 1);
   assert(z.object({ count: z.literal(1) }).parse((await mcp.callTool({ name: 'read_count', arguments: {} })).structuredContent).count === 1, 'Restart lost data or replayed writes');
   const abortedBefore = streamsAborted, unpublish = Promise.withResolvers<void>(); let requested = false, streamRejected = false;
   const active = mcp.callTool({ name: 'work', arguments: { steps: 100 } }, {
@@ -219,11 +249,19 @@ try {
   const stopped = await fetch(publicOrigin + '/b/alpha/mcp', { headers: { authorization: `Bearer ${ownerToken}` }, signal: AbortSignal.timeout(10000) });
   assert(stopped.status === 410, 'Unpublished bridge admitted new access'); await stopped.body?.cancel();
   passed(publicTest ? 'actual-host-public-unpublish-terminates-active-upstream' : 'actual-host-local-unpublish-terminates-active-upstream');
-  await connector.exited(1); await noArtifacts(connectorState); await host.stop(); await noArtifacts(hostState);
+  await connector.exited(1); await noArtifacts(connectorState);
+  const republish = OperationReceiptSchema.parse(await boundedJson(await manage('/bridges/alpha/publication', { version: 1, requestId: crypto.randomUUID(), bridgeId: 'alpha', expectedRevision: 3, desiredState: 'published' })));
+  await until(async () => OperationReceiptSchema.parse(await boundedJson(await manage('/operations/' + republish.operationId))).phase === 'applied', signal());
+  connector = launch(connectorFile, { passphrase: connectorPassphrase }); await connector.event('ready');
+  await boundedJson(await manage('/enrollments/' + invitation.operationId + '/revoke', { version: 1 }));
+  await connector.exited(1); await noArtifacts(connectorState);
+  assert(connector.events.some(e => e.code === 'authorization_denied') && commitCalls === 1, 'Revoked enrollment recovered access or replayed writes');
+  passed('explicit-enrollment-revocation-remains-terminal');
+  await host.stop(); await noArtifacts(hostState);
   assert(await portClosed(publicPort) && await portClosed(controlPort), 'Owned CLI listeners survived shutdown');
   const diagnostics = output.join(''); for (const secret of sensitive) assert(!diagnostics.includes(secret), 'Secret leaked into CLI diagnostics');
   passed('cli-restart-policy-unpublish-and-secret-free-diagnostics');
-  console.log(JSON.stringify({ test: 'summary', passed: true, publicHttpsWss: publicTest, samePhysicalPc: true, commits: count() }));
+  console.log(JSON.stringify({ test: 'summary', passed: true, publicHttpsWss: publicTest, recoveryTest, samePhysicalPc: true, commits: count(), commitCalls }));
 } catch (error) {
   console.error(JSON.stringify({ test: 'failure-status-trace', observedAt: Date.now(), traces, state: await inspectFailure?.().catch(() => ({ inspection: 'failed' })) }));
   throw error;

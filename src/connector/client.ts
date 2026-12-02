@@ -6,6 +6,7 @@ import type { ConnectorStore } from '../storage/contracts';
 import { ConnectorCredentialSchema, EnrollmentRequestSchema, EnrollmentResultSchema, parseConnectorCredential, type ConnectorCredential } from '../wire/contracts';
 import type { EnrollmentClient } from './enrollment';
 import { protectedIssuerFetch } from './issuer';
+import { ConnectorFailure, checkConnectorResponse, connectorJson, fetchConnector } from './failure';
 
 export class ConnectorEnrollmentError extends Error {
   constructor(readonly remoteCleanup: 'revoked' | 'unknown') { super('Connector storage failed; inspect enrollment cleanup outcome'); this.name = 'ConnectorEnrollmentError'; }
@@ -69,13 +70,29 @@ export async function enrollConnector(options: {
 export async function renewConnector(options: { store: ConnectorStore; signal: AbortSignal; allowLoopbackHttp?: boolean }) {
   const configuration = await options.store.read(), old = await options.store.readCredential();
   if (!configuration || !old) throw new Error('Connector is not enrolled');
-  const transport = protectedIssuerFetch(old.issuer, options.allowLoopbackHttp);
+  const protectedTransport = protectedIssuerFetch(old.issuer, options.allowLoopbackHttp);
+  const transport: client.CustomFetch = async (input, init) => {
+    let response: Response;
+    try { response = await protectedTransport(input, { ...init, signal: init.signal ? AbortSignal.any([init.signal, options.signal]) : options.signal }); }
+    catch (error) {
+      if (options.signal.aborted) throw new ConnectorFailure('stopped', 'renew');
+      if (error instanceof TypeError || (error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name)))
+        throw new ConnectorFailure('control_unavailable', 'renew');
+      throw new ConnectorFailure('invalid_control_response', 'renew');
+    }
+    return checkConnectorResponse(response, 'renew');
+  };
   const provider = await client.discovery(new URL(old.issuer), old.clientId, old.clientSecret, undefined,
     { [client.customFetch]: transport, execute: options.allowLoopbackHttp ? [client.allowInsecureRequests] : undefined, timeout: 5 });
   const token = await client.clientCredentialsGrant(provider, { resource: old.resource, scope: 'connector:connect' });
   const receipt = z.object({ version: z.literal(1), credentialId: z.string().min(1).max(256), expiresAt: z.number().int().positive(), connection: z.literal('registered') }).strict()
-    .parse(await post(origin(configuration.hostOrigin, options.allowLoopbackHttp === true), '/connectors/renew', `Bearer ${token.access_token}`, options.signal));
-  await options.store.replaceCredential(old.credentialId, ConnectorCredentialSchema.parse({ ...old, accessToken: token.access_token,
-    credentialId: receipt.credentialId, expiresAt: receipt.expiresAt }));
+    .parse(await connectorJson(await fetchConnector(origin(configuration.hostOrigin, options.allowLoopbackHttp === true) + '/connectors/renew', {
+      method: 'POST', headers: { authorization: `Bearer ${token.access_token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ version: 1 }), redirect: 'error', signal: AbortSignal.any([options.signal, AbortSignal.timeout(10_000)]),
+    }, 'renew', options.signal), 'renew'));
+  try {
+    await options.store.replaceCredential(old.credentialId, ConnectorCredentialSchema.parse({ ...old, accessToken: token.access_token,
+      credentialId: receipt.credentialId, expiresAt: receipt.expiresAt }));
+  } catch { throw new ConnectorFailure('operation_failed', 'storage'); }
   return configuration;
 }

@@ -156,6 +156,7 @@ test('version-1 credential migration preserves grants and sticky revocation', as
   f.authority.revoke('owner-credential'); const previous = f.catalog.get('owner-credential');
   f.authority.close(); f.catalog.close();
   const legacy = new Database(f.path);
+  legacy.run('DROP TABLE hosted_credentials'); legacy.run('DROP TABLE hosted_clients');
   legacy.run('DROP TABLE enrollments'); legacy.run('PRAGMA user_version=1'); legacy.close();
   const upgraded = openCredentialStore(f.path); cleanup.push(() => upgraded.close());
   expect(upgraded.get('owner-credential')).toEqual(previous);

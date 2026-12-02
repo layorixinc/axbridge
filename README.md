@@ -348,4 +348,26 @@ Interactive reproduction requires explicit public opt-in and private stdin:
 bun scripts/verify-hosted-clients.ts --allow-public-test --frp-dir C:/private/verified-frp-0.72.0
 ```
 
-The initial stdin JSON contains `passphrase`, `ownerPassword` and `connectorPassphrase`; never put them in arguments or logs. `receipt` reports only synthetic data, token counts and role events; `q` stops owned resources. This fixture uses 600-second connector credentials and 90-second hosted tokens. It does not auto-restart a failed connector or certify continuous operation. Observed temporary local state/listeners and cloud connector/plugin registrations were removed; existing Cloudflare/DNS settings were unchanged.
+The initial stdin JSON contains `passphrase`, `ownerPassword` and `connectorPassphrase`; never put them in arguments or logs. `receipt` reports only synthetic data, token counts and role events; `q` stops owned resources. This fixture uses 600-second connector credentials and 90-second hosted tokens. It does not restart an exited CLI process or certify continuous operation; the connector's bounded transport recovery is described below. Observed temporary local state/listeners and cloud connector/plugin registrations were removed; existing Cloudflare/DNS settings were unchanged.
+
+## Bounded connector recovery
+
+The connector closes the failed native process, relay and active upstream exchanges before attempting recovery. The host continues to revoke an unhealthy binding immediately. Recovery obtains a fresh machine credential through the existing enrolled-client authority, then reserves and confirms a new native generation. It never retains or replays application requests or mutation bodies.
+
+HTTP 429/5xx, network/timeouts, unavailable bindings and native process loss/startup failure are recoverable, within five attempts and abortable 2/4/8/16-second retry delays. Outage recovery starts after a 2-second pause. Explicit authorization rejection, credential expiry, malformed/rejected control responses, uncertain credential persistence and unconfirmed cleanup stop the CLI. Revoked enrollment and unpublished policy cannot be bypassed by obtaining another token. Recovery stops after its bounded budget; it is not an always-on service manager.
+
+`disconnected`, `reconnecting` and `connection_failed` events identify safe `code`, `phase`, HTTP status and attempt/delay where applicable. `ready` requires authenticated confirmation and identifies the new generation. Diagnostics do not include upstream error text, tokens, secrets or private payloads. Cancellation reaches both retry waits and in-flight issuer requests.
+
+Ten focused recovery regressions passed (35 assertions), including a real loopback HTTP cancellation case; type checking passed. The legacy credential migration fixture was corrected to contain an actual v1 schema instead of keeping v3 hosted tables while downgrading its version marker.
+
+The opt-in native recovery acceptance command is:
+
+```sh
+bun scripts/verify-cli.ts --allow-public-test --recovery-test --frp-dir C:/private/verified-frp-0.72.0
+```
+
+It uses isolated state, a securely staged/atomically published one-shot HTTP 503 marker and only its own frpc executable for process-loss injection. It checks real MCP read/write/SSE, new generations after control/native/host loss, application handler invocation counts (not merely idempotent database rows), and terminal unpublish/revocation. Public HTTPS/WSS opt-in uses the existing approved origins without changing Cloudflare/DNS. This is distinct from actual Claude web/Codex Cloud acceptance.
+
+Observed recovery acceptance: Windows/Bun 1.4.2 and frp 0.72.0 completed 18 scenario checks through the existing public HTTPS/WSS origins in 326.06 seconds. A single control HTTP 503, exact fixture-owned frpc termination and host restart recovered into new generations. Real MCP discovery/read/write/incremental SSE and scheduled renewal passed. Unpublish terminated active upstream work and denied new access; explicit enrollment revocation remained terminal. Both the durable row count and actual mutation-handler invocation count stayed at one, so idempotent storage did not conceal a replay.
+
+Forced connector-parent loss removed owned native credential artifacts; recovery diagnostics contained none of the synthetic credentials. Temporary state/assets were removed and both loopback ingress listeners were confirmed closed. This was same-PC public transport acceptance, not a repeat second-PC recovery test, real Claude/ChatGPT/Codex Cloud execution, always-on operation or a packaged release. The historical first spontaneous fault remains unknown; the reproducible single-failure terminal behavior is now repaired.
