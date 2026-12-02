@@ -9,8 +9,7 @@ const absolute = z.string().min(1).max(4096).refine(value => isAbsolute(value) &
 const endpoint = z.string().max(2048).url();
 const asset = z.object({ path: absolute, sha256: z.string().regex(/^[a-f0-9]{64}$/), noticesPath: absolute }).strict();
 const trust = z.object({ use: z.enum(['agent', 'connector']), issuer: endpoint, audience: z.string().min(1).max(2048), jwksUrl: endpoint,
-  algorithms: z.array(z.enum(['RS256', 'PS256', 'ES256', 'EdDSA'])).min(1).max(4),
-  profile: z.enum(['rfc9068', 'keycloak']).optional() }).strict();
+  algorithms: z.array(z.enum(['RS256', 'PS256', 'ES256', 'EdDSA'])).min(1).max(4) }).strict();
 const base = { stateDirectory: absolute, asset, development: z.boolean().default(false) };
 const host = z.object({ ...base, role: z.literal('host'), publicOrigin: endpoint,
   listenPort: z.number().int().min(1024).max(65535), controlPort: z.number().int().min(1024).max(65535),

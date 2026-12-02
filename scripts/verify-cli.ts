@@ -11,20 +11,15 @@ import { digest } from '../src/runtime/assets';
 import { protectedIssuerFetch } from '../src/connector/issuer';
 import { freePort, portClosed, until, boundedJson } from '../src/tunnel/native-http';
 import { OperationReceiptSchema } from '../src/wire/contracts';
-import { startKeycloakFixture } from './fixtures/keycloak';
 
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 const argument = process.argv.indexOf('--frp-dir');
 if (argument < 0 || !process.argv[argument + 1] || process.platform !== 'win32') throw new Error('Windows and --frp-dir with verified frp 0.72.0 are required');
 const release = resolve(process.argv[argument + 1]!), root = await mkdtemp(join(tmpdir(), 'axbridge-cli-proof-'));
 const sensitive: string[] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
-const [, ownerSecret, hostPassphrase, connectorPassphrase] = sensitive as [string, string, string, string];
-let initialToken = sensitive[0]!;
+const [initialToken, ownerSecret, hostPassphrase, connectorPassphrase] = sensitive as [string, string, string, string];
 const children: ReturnType<typeof Bun.spawn>[] = [], output: string[] = [];
 const cleanups: Array<() => unknown | Promise<unknown>> = [];
-let keycloak: Awaited<ReturnType<typeof startKeycloakFixture>> | undefined;
-const keycloakArgument = process.argv.indexOf('--keycloak-dir');
-if (keycloakArgument >= 0 && !process.argv[keycloakArgument + 1]) throw new Error('Missing isolated Keycloak distribution directory');
 const main = resolve(import.meta.dir, '../src/main.ts');
 const signal = () => new AbortController().signal;
 const passed = (test: string) => console.log(JSON.stringify({ test, passed: true }));
@@ -78,19 +73,13 @@ try {
     return { path: binary, sha256: digest(bytes), noticesPath: notice };
   };
   const frps = await source('frps'), frpc = await source('frpc');
-  let issuer: string;
-  if (keycloakArgument >= 0) {
-    keycloak = await startKeycloakFixture(process.argv[keycloakArgument + 1]!, root, ownerSecret);
-    cleanups.push(keycloak.close); issuer = keycloak.issuer; initialToken = keycloak.registrationToken; sensitive.push(initialToken);
-  } else {
-    const node = Bun.which('node'); assert(node, 'Supported Node required only for the reference test issuer');
-    const issuerChild = Bun.spawn([node, join(import.meta.dir, 'fixtures/enrollment-issuer.ts')], { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' }); children.push(issuerChild);
-    issuerChild.stdin.write(JSON.stringify({ initialToken, ownerId: 'cli-owner', ownerSecret, connectorTtlSeconds: 24 }) + '\n'); issuerChild.stdin.flush();
-    const reader = issuerChild.stdout.getReader(); let first = '';
-    while (!first.includes('\n')) { const next = await reader.read(); assert(!next.done, 'Issuer exited'); first += new TextDecoder().decode(next.value); } reader.releaseLock();
-    issuer = z.object({ issuer: z.string() }).passthrough().parse(JSON.parse(first)).issuer;
-    void new Response(issuerChild.stderr).text();
-  }
+  const node = Bun.which('node'); assert(node, 'Supported Node required only for the reference test issuer');
+  const issuerChild = Bun.spawn([node, join(import.meta.dir, 'fixtures/enrollment-issuer.ts')], { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' }); children.push(issuerChild);
+  issuerChild.stdin.write(JSON.stringify({ initialToken, ownerId: 'cli-owner', ownerSecret, connectorTtlSeconds: 24 }) + '\n'); issuerChild.stdin.flush();
+  const reader = issuerChild.stdout.getReader(); let first = '';
+  while (!first.includes('\n')) { const next = await reader.read(); assert(!next.done, 'Issuer exited'); first += new TextDecoder().decode(next.value); } reader.releaseLock();
+  const issuer = z.object({ issuer: z.string() }).passthrough().parse(JSON.parse(first)).issuer;
+  void new Response(issuerChild.stderr).text();
   const provider = await oidc.discovery(new URL(issuer), 'cli-owner', ownerSecret, undefined, { [oidc.customFetch]: protectedIssuerFetch(issuer, true), execute: [oidc.allowInsecureRequests] });
   const ownerToken = await oidc.clientCredentialsGrant(provider, { resource: 'https://management.axbridge.invalid', scope: 'bridge:manage bridge:access' }); sensitive.push(ownerToken.access_token);
   const jwksUrl = provider.serverMetadata().jwks_uri; assert(jwksUrl, 'Missing provider JWKS');
@@ -98,8 +87,8 @@ try {
   const hostState = join(root, 'host-state'), connectorState = join(root, 'connector-state');
   const hostConfig = { role: 'host', stateDirectory: hostState, asset: frps, development: true, publicOrigin, listenPort: publicPort, controlPort, forwardPorts: [forwardPort],
     limits: { maxConcurrent: 8, maxBodyBytes: 65536, maxDurationMs: 30_000 }, ownerBridgeIds: ['alpha'],
-    trust: [{ use: 'agent', issuer, audience: 'https://management.axbridge.invalid', jwksUrl, algorithms: ['RS256'], ...(keycloak ? { profile: 'keycloak' } : {}) },
-      { use: 'connector', issuer, audience: 'https://connector.axbridge.invalid', jwksUrl, algorithms: ['RS256'], ...(keycloak ? { profile: 'keycloak' } : {}) }],
+    trust: [{ use: 'agent', issuer, audience: 'https://management.axbridge.invalid', jwksUrl, algorithms: ['RS256'] },
+      { use: 'connector', issuer, audience: 'https://connector.axbridge.invalid', jwksUrl, algorithms: ['RS256'] }],
     connectorIssuer: { issuer, resource: 'https://connector.axbridge.invalid', initialAccessTokenRef: 'issuer-registration' } };
   const hostFile = join(configDirectory, 'host.json'); await writePrivate(hostFile, Buffer.from(JSON.stringify(hostConfig)));
   const initialized = launch(hostFile, { passphrase: hostPassphrase, confirmPassphrase: hostPassphrase, ownerToken: ownerToken.access_token, issuerRegistrationToken: initialToken }, true);
@@ -151,7 +140,6 @@ try {
   const anonymous = await fetch(publicOrigin + '/b/alpha/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); assert(anonymous.status === 401, 'Anonymous MCP accepted'); await anonymous.body?.cancel();
   await connector.event('ready', ready.generation + 1); assert(count() === 1, 'Renewal replayed an app write'); passed('real-cli-enrollment-mcp-read-write-and-renewal');
   await connector.stop(); await noArtifacts(connectorState); await until(() => portClosed(forwardPort), signal()); passed('orderly-connector-shutdown');
-  if (keycloak) await keycloak.restart();
   connector = launch(connectorFile, { passphrase: connectorPassphrase }); await connector.event('ready');
   const connectorFiles = await readdir(join(connectorState, 'native-owned'));
   for (const name of connectorFiles.filter(n => n.endsWith('.jwt'))) sensitive.push(await readFile(join(connectorState, 'native-owned', name), 'utf8'));

@@ -259,24 +259,30 @@ Omit `--only` to exercise all scenarios, including the known failing transparent
 
 The intended distribution remains one platform-specific Bun executable supervising frp/cloudflared. A real Windows/Bun development host/connector dispatcher, vault input, initialization and local runtime composition now exist; no compiled shipping package is claimed. Production identity/account setup, public HTTPS/WSS composition, UI/installation UX, cross-PC NAT and hosted clients remain unverified. General web apps still need origin/cookie/redirect/asset review.
 
-## Reviewed external identity provider
+## Embedded identity compatibility
 
-The first selected deployment profile is Apache-2.0 [Keycloak 26.8.2](https://github.com/keycloak/keycloak/releases/tag/26.8.2), operated separately from axbridge. Selection and an isolated compatibility test are not production account provisioning. Keycloak needs a supported Java runtime, a production database, durable signing keys/backups, TLS and reviewed administration; it is not embedded in the axbridge executable.
+The selected direction is MIT-licensed **Better Auth 1.7.29 + `@better-auth/oauth-provider` 1.7.29**, embedded into a Bun process with `bun:sqlite`. It needs no Java runtime or separate database server. The former provider-specific profile, fixture and token-type exception have been removed; access-token verification remains strict RFC9068 `at+jwt`.
 
-`src/identity/keycloak.ts` exports `createKeycloakRealm({ realm, ownerClientId, ownerClientSecret, ownerAudience, connectorAudience, connectorTtlSeconds? })`. Its returned import contains a bootstrap secret: write it only with the private-file facilities, never to stdout, a checked-in JSON file, an environment variable or a command argument. Use a new dedicated realm, distinct HTTPS audience identifiers and a high-entropy owner secret. The profile requires TLS, disables browser/password grants on the owner machine account and gives dynamically registered connectors only the default `connector:connect` scope/audience. It does not create an administrator or human login.
+`src/identity/better-auth.ts` exports `openBetterAuthIdentity`. A trusted composition supplies a private identity directory, explicit HTTPS issuer path, distinct HTTPS owner/connector resources, a strong server secret, owner bootstrap credentials, an unlocked encrypted vault and an explicit initialize/reopen mode. `identity.sqlite` is separate from application and platform policy databases. Better Auth owns password hashing, client authentication, JWT signing and persistent identity/session data; the encrypted vault holds server/client secrets and authenticated cleanup capabilities. Protect and back up both stores.
 
-After an operator reviews and imports that realm, obtain an expiring, count-limited initial access token through Keycloak administration. Keycloak 26.8 administration requires the correct admin API audience and `kc-admin-api` scope as well as realm client-management permission; do not disable these checks. Pass the initial token through the existing host-init secret input; keep it in the host vault. Connectors receive only their own enrollment/client credentials. The runtime never receives an admin service-account credential.
+The component publishes only discovery, JWKS and OAuth token/introspection/revocation endpoints. Signup, client CRUD and the JWT plugin's session-token route are not public. `connectors.provision` uses authenticated server-side Better Auth administration to assign connector-only scopes/resources; `connectors.remove` uses the actual authenticated client-deletion API, not a fabricated RFC7592 URL. The existing enrollment service still authorizes owner/bridge consent and consumes one-use enrollment capabilities. Machine client credentials renew normally. A client deletion stops future issuance; platform catalog revocation/binding invalidation stops current application access.
 
-Configure each host trust entry with `profile: "keycloak"`, the exact realm issuer URL, its discovered/pinned JWKS URL, the corresponding owner/connector audience and allowed signing algorithms. Configure `connectorIssuer` with that same realm issuer and connector audience. Omitted profile still requires RFC9068 `at+jwt`; there is no automatic token-type fallback. Keycloak mode additionally checks `typ: JWT` in the signed header, `typ: Bearer` in the signed payload and matching nonempty `client_id`/`azp`. Realm audience mappers define the resource boundary; a caller-supplied `resource` parameter is not authorization.
+Cleanup uses Better Auth sessions configured with a 48-hour expiry; the framework's session lifecycle applies. The authenticated capability remains usable for a retry after deletion but before durable cleanup acknowledgement. Missing/expired capability or an ambiguous create outcome fails closed instead of creating another client blindly. Owner token helpers are trusted in-process APIs, not public token-export tools or browser login. Owner access tokens require explicit platform policy registration; signed scopes alone do not grant bridge access.
 
-Owner access tokens remain pinned to a concrete reviewed `jti`; obtaining a new token does not automatically register it in host policy. Owner credential replacement remains a reviewed lifecycle gate, not a browser login flow. Deleting an issuer client prevents future issuance but does not revoke an already issued JWT instantly: use axbridge's durable credential revocation/active-access invalidation and bounded expiry. Do not read/update a Keycloak registration client using its single-use registration access token before the adapter's DELETE cleanup.
-
-Run the real isolated compatibility scenario with verified, unpacked distributions:
+Run the real isolated Windows native/MCP scenario with verified frp binaries:
 
 ```sh
-bun scripts/verify-cli.ts --frp-dir /absolute/path/to/frp_0.72.0_release --keycloak-dir /absolute/path/to/keycloak-26.8.2
+bun scripts/verify-better-auth.ts --frp-dir /absolute/path/to/frp_0.72.0_release
 ```
 
-The verifier copies only distribution libraries/default cache configuration into a new private test home, starts an actual Java server on isolated loopback ports, and imports synthetic service accounts. Test-only HTTP/H2 and the realm-local provisioning identity are confined to that home; they are not deployment defaults. No live Keycloak instance, existing account, DNS or Tunnel is modified.
+The standalone smoke proof uses a build-time bundle of the authoritative KDF worker; no runtime-supplied code, credentials, disk-source fallback or external Bun/Node/Java process is used by that executable:
 
-Observed: the real Keycloak scenario passed protected registration/count-limit checks, connector-to-owner scope denial, client deletion/no further issuance, actual modern/legacy MCP, renewal, issuer/host/connector restart, forced-parent cleanup and unpublish. The final affected suites passed 30 tests/162 assertions and type checking. Test state was removed; no production database/TLS, real account, public deployment or hosted-client compatibility is claimed. See [the exact evidence and limits](ARCHITECTURE.md#observed-keycloak-compatibility-proof).
+```sh
+bun scripts/build-identity-proof.ts --outfile /absolute/path/to/identity-proof.exe
+/absolute/path/to/identity-proof.exe --identity-only
+```
+
+**Composition limit:** this is an implemented identity component/adapter with real native/MCP and compiled identity verification, not a claim that `bun run start host` already embeds it. That development launcher still uses its external standard-registration issuer contract. A single-front-door launcher/owner bootstrap cutover, human login UI, production HTTPS, second-PC/hosted clients and a shipped full-product executable remain distinct integration gates. No existing account, private application, DNS, Tunnel or firewall was changed.
+
+Observed final checks: 40 tests passed, one case skipped, 222 assertions, and type checking passed. The real native/MCP scenario and the compiled identity-only executable both exited successfully and removed their temporary state. See [exact evidence and limits](ARCHITECTURE.md#observed-better-auth-compatibility-proof).
+
