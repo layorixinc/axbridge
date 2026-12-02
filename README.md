@@ -4,7 +4,7 @@ Publish local applications through an authenticated gateway and an outbound conn
 
 ## Module structure and contracts
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. The Windows/Bun development host embeds Better Auth/SQLite, owner initialization/sign-in, scoped bearer issuance, management/enrollment/MCP routing and owned native transport. Actual public HTTPS/WSS and a separate Windows PC's connector/MCP passed isolated acceptance. Owner login/consent/client controls and code/PKCE/refresh/revocation are implemented. After the bounded connector-recovery fix, actual Claude web and ChatGPT Plugins each completed OAuth and real MCP read/write/read against disposable data; server receipts confirmed both writes. The owner bridge-management console is implemented and verified with real local CLI/native processes. This is not Codex Cloud execution, continuous-operation, public management-UI deployment or shipping-release acceptance.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. The Windows/Bun development host embeds Better Auth/SQLite, owner initialization/sign-in, scoped bearer issuance, management/enrollment/MCP routing and owned native transport. Actual public HTTPS/WSS and a separate Windows PC's connector/MCP passed isolated acceptance. Owner login/consent/client controls and code/PKCE/refresh/revocation are implemented. After bounded connector recovery, actual Claude web and ChatGPT Plugins completed OAuth and real MCP read/write/read against disposable data. The owner bridge-management console now also has actual public HTTPS/browser and separate-PC connector/MCP-read acceptance. These temporary fixtures were removed; continuous deployment, Codex Cloud execution and shipping-release acceptance are not claimed.
 
 ### Development CLI
 
@@ -412,4 +412,16 @@ The browser façade keeps management bearer credentials server-side. Mutations r
 
 Repeat the isolated Windows/native browser scenario with `bun scripts/verify-owner-ui.ts --frp-dir C:/private/verified-frp-0.72.0`. The first private stdin line is JSON containing `passphrase`, `ownerPassword` and `connectorPassphrase`. The fixture reports its ephemeral origin and synthetic owner email; sign in through the real page. To connect its disposable loopback MCP server, send `{"command":"connect","enrollmentToken":"<token from the page>"}` through that same private stdin pipe. Send `q` to stop owned roles and remove temporary state. Never put these secrets in command arguments or logs. No Cloudflare route, real application or external account is involved.
 
-Observed evidence: [owner console acceptance](ARCHITECTURE.md#observed-owner-bridge-management-proof). Public UI deployment, arbitrary bridge provisioning, multi-user authorization and packaged distribution are not claimed.
+Observed evidence: [local owner console acceptance](ARCHITECTURE.md#observed-owner-bridge-management-proof) and [public owner UI with a second PC](ARCHITECTURE.md#observed-public-owner-ui-and-second-pc-proof). Persistent deployment, arbitrary bridge provisioning, multi-user authorization and packaged distribution are not claimed.
+
+### Public UI / approved second-PC fixture
+
+```sh
+bun scripts/verify-cross-pc.ts --allow-public-test --owner-ui --frp-dir C:/private/verified-frp-0.72.0 --ssh approved-user@approved-host
+```
+
+This mode requires the same private first-line secret packet as the local UI fixture. It reuses the existing approved `https://axbridge.axsdk.ai` and connector WSS routes; it does not configure Cloudflare. Both ingress ports must initially be free. SSH uses strict existing host-key trust, and only a uniquely named private temporary directory receives source, the matching Bun runtime, frozen dependencies and the native connector.
+
+After `public-owner-ui-ready`, perform sign-in, registration, publication and token issuance through the real browser. Send `{"command":"connect","enrollmentToken":"<page-issued token>"}` through private stdin to start the approved remote connector. `{"command":"probe"}` performs a read-only real MCP call and verifies the second machine identity and zero synthetic commits. `{"command":"checks"}` verifies anonymous owner/MCP rejection and a foreign-Origin mutation rejection. After browser revocation/unpublish, `{"command":"denied","status":503}` / `{"command":"denied","status":410}` checks the respective expected denial and terminal connector exit. Send `q` to stop owned roles and remove local/remote temporary state. This mode never creates bridges or issues enrollment tokens on the browser's behalf.
+
+The public scenario passed with unchanged Tunnel configuration and actual second-PC Ready/read, revocation and unpublish. A receipt lookup surfaced a transient unavailable error before a later explicit read succeeded; its cause remains unresolved. Do not interpret this finite scenario as an always-on or error-free service guarantee.
