@@ -3,12 +3,10 @@ import { basename, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Database } from 'bun:sqlite';
 import * as z from 'zod/v4';
-import * as oidc from 'openid-client';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import { privateDirectory, writePrivate } from '../src/secrets/vault-files';
 import { digest } from '../src/runtime/assets';
-import { protectedIssuerFetch } from '../src/connector/issuer';
 import { freePort, portClosed, until, boundedJson } from '../src/tunnel/native-http';
 import { OperationReceiptSchema } from '../src/wire/contracts';
 
@@ -16,8 +14,8 @@ function assert(value: unknown, message: string): asserts value { if (!value) th
 const argument = process.argv.indexOf('--frp-dir');
 if (argument < 0 || !process.argv[argument + 1] || process.platform !== 'win32') throw new Error('Windows and --frp-dir with verified frp 0.72.0 are required');
 const release = resolve(process.argv[argument + 1]!), root = await mkdtemp(join(tmpdir(), 'axbridge-cli-proof-'));
-const sensitive: string[] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
-const [initialToken, ownerSecret, hostPassphrase, connectorPassphrase] = sensitive as [string, string, string, string];
+const sensitive: string[] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+const [ownerPassword, hostPassphrase, connectorPassphrase] = sensitive as [string, string, string];
 const children: ReturnType<typeof Bun.spawn>[] = [], output: string[] = [];
 const cleanups: Array<() => unknown | Promise<unknown>> = [];
 const main = resolve(import.meta.dir, '../src/main.ts');
@@ -73,25 +71,15 @@ try {
     return { path: binary, sha256: digest(bytes), noticesPath: notice };
   };
   const frps = await source('frps'), frpc = await source('frpc');
-  const node = Bun.which('node'); assert(node, 'Supported Node required only for the reference test issuer');
-  const issuerChild = Bun.spawn([node, join(import.meta.dir, 'fixtures/enrollment-issuer.ts')], { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' }); children.push(issuerChild);
-  issuerChild.stdin.write(JSON.stringify({ initialToken, ownerId: 'cli-owner', ownerSecret, connectorTtlSeconds: 24 }) + '\n'); issuerChild.stdin.flush();
-  const reader = issuerChild.stdout.getReader(); let first = '';
-  while (!first.includes('\n')) { const next = await reader.read(); assert(!next.done, 'Issuer exited'); first += new TextDecoder().decode(next.value); } reader.releaseLock();
-  const issuer = z.object({ issuer: z.string() }).passthrough().parse(JSON.parse(first)).issuer;
-  void new Response(issuerChild.stderr).text();
-  const provider = await oidc.discovery(new URL(issuer), 'cli-owner', ownerSecret, undefined, { [oidc.customFetch]: protectedIssuerFetch(issuer, true), execute: [oidc.allowInsecureRequests] });
-  const ownerToken = await oidc.clientCredentialsGrant(provider, { resource: 'https://management.axbridge.invalid', scope: 'bridge:manage bridge:access' }); sensitive.push(ownerToken.access_token);
-  const jwksUrl = provider.serverMetadata().jwks_uri; assert(jwksUrl, 'Missing provider JWKS');
+  // The actual host process owns the issuer; no Node/Java/standalone issuer fixture participates.
   const publicPort = await freePort(), controlPort = await freePort(), forwardPort = await freePort(), publicOrigin = `http://127.0.0.1:${publicPort}`;
   const hostState = join(root, 'host-state'), connectorState = join(root, 'connector-state');
+  const issuer = publicOrigin + '/auth';
   const hostConfig = { role: 'host', stateDirectory: hostState, asset: frps, development: true, publicOrigin, listenPort: publicPort, controlPort, forwardPorts: [forwardPort],
     limits: { maxConcurrent: 8, maxBodyBytes: 65536, maxDurationMs: 30_000 }, ownerBridgeIds: ['alpha'],
-    trust: [{ use: 'agent', issuer, audience: 'https://management.axbridge.invalid', jwksUrl, algorithms: ['RS256'] },
-      { use: 'connector', issuer, audience: 'https://connector.axbridge.invalid', jwksUrl, algorithms: ['RS256'] }],
-    connectorIssuer: { issuer, resource: 'https://connector.axbridge.invalid', initialAccessTokenRef: 'issuer-registration' } };
+    identity: { ownerEmail: 'owner@axbridge.invalid', connectorTtlSeconds: 45 } };
   const hostFile = join(configDirectory, 'host.json'); await writePrivate(hostFile, Buffer.from(JSON.stringify(hostConfig)));
-  const initialized = launch(hostFile, { passphrase: hostPassphrase, confirmPassphrase: hostPassphrase, ownerToken: ownerToken.access_token, issuerRegistrationToken: initialToken }, true);
+  const initialized = launch(hostFile, { passphrase: hostPassphrase, confirmPassphrase: hostPassphrase, ownerPassword }, true);
   await initialized.exited(0); assert(await portClosed(publicPort) && await portClosed(controlPort), 'Host init unexpectedly served traffic');
   const wrong = launch(hostFile, { passphrase: 'incorrect-synthetic-passphrase' }); await wrong.exited(1);
   const badHashFile = join(configDirectory, 'host-bad-hash.json'); await writePrivate(badHashFile, Buffer.from(JSON.stringify({ ...hostConfig, asset: { ...frps, sha256: '0'.repeat(64) } })));
@@ -99,12 +87,31 @@ try {
   assert(await portClosed(publicPort) && await portClosed(controlPort), 'Failed host startup exposed a listener'); passed('explicit-init-wrong-passphrase-and-corrupt-asset-denial');
   let host = launch(hostFile, { passphrase: hostPassphrase }); await host.event('listening');
   await launch(hostFile, { passphrase: hostPassphrase }).exited(1); passed('duplicate-host-launch-denied');
-  const manage = (path: string, body?: unknown) => fetch(publicOrigin + path, { method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${ownerToken.access_token}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(20_000) });
+  let ownerToken = '';
+  const signInOwner = async () => {
+    const response = await fetch(publicOrigin + '/auth/sign-in/email', { method: 'POST', headers: { origin: publicOrigin, 'content-type': 'application/json' },
+      body: JSON.stringify({ email: hostConfig.identity.ownerEmail, password: ownerPassword }), signal: AbortSignal.timeout(15000) });
+    assert(response.ok, 'Real owner login failed');
+    const session = z.object({ token: z.string() }).passthrough().parse(await response.json()); sensitive.push(session.token);
+    const cookie = response.headers.getSetCookie().map(value => value.split(';')[0]).join('; '); sensitive.push(cookie);
+    const grant = await fetch(publicOrigin + '/owner/access-token', { method: 'POST', headers: { origin: publicOrigin, cookie, 'content-type': 'application/json' },
+      body: '{}', signal: AbortSignal.timeout(15000) });
+    ownerToken = z.object({ access_token: z.string(), token_type: z.literal('Bearer') }).passthrough().parse(await boundedJson(grant)).access_token;
+    sensitive.push(ownerToken);
+  };
+  const discovery = await fetch(issuer + '/.well-known/openid-configuration');
+  assert(z.object({ issuer: z.literal(issuer) }).passthrough().parse(await boundedJson(discovery)).issuer === issuer, 'Embedded discovery origin changed');
+  const csrf = await fetch(publicOrigin + '/owner/access-token', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert(csrf.status === 403, 'Owner token action omitted Origin protection'); await csrf.body?.cancel();
+  const unauthenticated = await fetch(publicOrigin + '/owner/access-token', { method: 'POST', headers: { origin: publicOrigin, 'content-type': 'application/json' }, body: '{}' });
+  assert(unauthenticated.status === 401, 'Anonymous owner token issued'); await unauthenticated.body?.cancel();
+  await signInOwner(); passed('real-embedded-owner-signin-discovery-and-durable-policy');
+  const manage = (path: string, body?: unknown) => fetch(publicOrigin + path, { method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(20_000) });
   inspectFailure = async () => {
     const view = await manage('/bridges/alpha').then(async response => ({ status: response.status, body: await response.json() }), () => ({ status: 'unreachable' }));
     return { view, mcpRequests };
   };
-  for (const path of ['/handler', '/api/serverinfo', '/healthz', '/__fixture/stats']) { const denied = await manage(path); assert(denied.status === 404, 'Private engine/bootstrap route exposed'); await denied.body?.cancel(); }
+  for (const path of ['/handler', '/api/serverinfo', '/healthz', '/auth/sign-up/email', '/auth/oauth2/register', '/auth/oauth2/create-client', '/auth/token']) { const denied = await manage(path); assert(denied.status === 404, 'Private engine/bootstrap route exposed'); await denied.body?.cancel(); }
   await boundedJson(await manage('/bridges', { version: 1, requestId: crypto.randomUUID(), bridgeId: 'alpha' }));
   const publication = OperationReceiptSchema.parse(await boundedJson(await manage('/bridges/alpha/publication', { version: 1, requestId: crypto.randomUUID(), bridgeId: 'alpha', expectedRevision: 1, desiredState: 'published' })));
   await until(async () => OperationReceiptSchema.parse(await boundedJson(await manage('/operations/' + publication.operationId))).phase === 'applied', signal());
@@ -126,14 +133,14 @@ try {
   let connector = launch(connectorFile, { passphrase: connectorPassphrase, confirmPassphrase: connectorPassphrase, enrollmentToken: invitation.enrollmentToken, approvedEndpoint: connectorConfig.localEndpoint }, true);
   const ready = await connector.event('ready'); assert(ready.generation, 'Ready generation missing');
   const mcp = new Client({ name: 'real-cli-proof', version: '1.0.0' }, { versionNegotiation: { mode: 'auto' } }); cleanups.push(() => mcp.close());
-  await mcp.connect(new StreamableHTTPClientTransport(new URL(publicOrigin + '/b/alpha/mcp'), { authProvider: { token: async () => ownerToken.access_token } }));
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(publicOrigin + '/b/alpha/mcp'), { authProvider: { token: async () => ownerToken } }));
   passed('mcp-initialize');
   assert((await mcp.listTools()).tools.some(t => t.name === 'commit'), 'Real MCP discovery failed');
   passed('mcp-discovery');
   assert(z.object({ count: z.literal(1) }).parse((await mcp.callTool({ name: 'commit', arguments: { id: 'one-real-write' } })).structuredContent).count === 1, 'Real MCP mutation failed');
   const legacy = new Client({ name: 'legacy-cli-proof', version: '1.0.0' }, { versionNegotiation: { mode: 'legacy' } });
   try {
-    await legacy.connect(new StreamableHTTPClientTransport(new URL(publicOrigin + '/b/alpha/mcp'), { authProvider: { token: async () => ownerToken.access_token } }));
+    await legacy.connect(new StreamableHTTPClientTransport(new URL(publicOrigin + '/b/alpha/mcp'), { authProvider: { token: async () => ownerToken } }));
     assert(z.object({ count: z.literal(1) }).parse((await legacy.callTool({ name: 'read_count', arguments: {} })).structuredContent).count === 1, 'Legacy HTTP MCP read failed');
     passed('legacy-http-mcp-read-compatibility');
   } finally { await legacy.close(); }
@@ -149,6 +156,7 @@ try {
   passed('forced-host-death-fails-closed-and-cleans-artifacts');
   host = launch(hostFile, { passphrase: hostPassphrase }); await host.event('listening');
   const waiting = z.object({ desiredState: z.literal('published'), connection: z.literal('waiting') }).passthrough().parse(await boundedJson(await manage('/bridges/alpha'))); assert(waiting.connection === 'waiting', 'Restart restored stale readiness');
+  await signInOwner(); passed('host-process-restart-preserves-owner-account-issuer-keys-and-scoped-access');
   connector = launch(connectorFile, { passphrase: connectorPassphrase }); await connector.event('ready');
   assert(z.object({ count: z.literal(1) }).parse((await mcp.callTool({ name: 'read_count', arguments: {} })).structuredContent).count === 1, 'Restart lost data or replayed writes');
   await boundedJson(await manage('/bridges/alpha/publication', { version: 1, requestId: crypto.randomUUID(), bridgeId: 'alpha', expectedRevision: 2, desiredState: 'unpublished' }));

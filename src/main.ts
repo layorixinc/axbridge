@@ -1,8 +1,6 @@
 import { parseCommandLine } from './cli';
 import { readLaunchConfig } from './config/launch';
 import { readSecrets, shutdownInput } from './cli/input';
-import { launchHost } from './app/launch-host';
-import { launchConnector } from './app/launch-connector';
 import { status } from './app/launch-state';
 
 export async function run(args: string[]) {
@@ -21,8 +19,8 @@ export async function run(args: string[]) {
   const controller = new AbortController(), dispose = shutdownInput(controller);
   try {
     status('starting', { role: config.role });
-    if (config.role === 'host') await launchHost(config, secrets, command.init, controller.signal);
-    else await launchConnector(config, secrets, command.init, controller.signal);
+    if (config.role === 'host') { const { launchHost } = await import('./app/launch-host'); await launchHost(config, secrets, command.init, controller.signal); }
+    else { const { launchConnector } = await import('./app/launch-connector'); await launchConnector(config, secrets, command.init, controller.signal); }
   } finally { dispose(); }
 }
 if (import.meta.main) {

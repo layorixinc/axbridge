@@ -15,6 +15,8 @@ export interface CredentialAuthorityOptions {
   readonly sweepIntervalMs?: number;
   readonly maxLeases?: number;
   readonly maxPendingVerifications?: number;
+  /** Trusted composition only; destinations remain pinned and responses retain every JWKS bound. */
+  readonly jwksFetch?: (url: string, request: RequestInit) => Promise<Response>;
 }
 export interface CredentialAuthority extends CredentialVerifier {
   /** Issuer evidence only; callers must still enforce a durable reviewed registration. */
@@ -34,8 +36,9 @@ function limit(value: number, maximum: number) {
   if (!Number.isSafeInteger(value) || value <= 0 || value > maximum) throw new TypeError('Invalid credential authority limit');
   return value;
 }
-async function boundedJwks(url: string, request: { headers: Headers; method: 'GET'; signal: AbortSignal }, shutdown: AbortSignal) {
-  const response = await fetch(url, { ...request, redirect: 'error', signal: AbortSignal.any([request.signal, shutdown]) });
+async function boundedJwks(url: string, request: { headers: Headers; method: 'GET'; signal: AbortSignal }, shutdown: AbortSignal,
+  transport: (url: string, request: RequestInit) => Promise<Response> = fetch) {
+  const response = await transport(url, { ...request, redirect: 'error', signal: AbortSignal.any([request.signal, shutdown]) });
   if (response.status !== 200 || !response.body) { await response.body?.cancel(); throw new Error('JWKS unavailable'); }
   const reader = response.body.getReader(), bytes = new Uint8Array(65536);
   let offset = 0;
@@ -71,7 +74,7 @@ export function createCredentialAuthority(options: CredentialAuthorityOptions): 
     resolvers.set(rule.jwksUrl, createRemoteJWKSet(url, { timeoutDuration: 2000, cooldownDuration: 5000, cacheMaxAge: 60_000,
       [customFetch]: (requested, request) => {
         if (requested !== url.href) throw new Error('Unapproved JWKS destination');
-        return boundedJwks(requested, request, shutdown.signal);
+        return boundedJwks(requested, request, shutdown.signal, options.jwksFetch);
       },
     }));
   }

@@ -29,6 +29,18 @@ test('launcher configuration cannot select arbitrary destinations, plaintext sec
   ]) expect(LaunchConfigSchema.safeParse(config).success).toBe(false);
 });
 
+test('host initialization uses embedded identity credentials, not external issuer grants', () => {
+  const host = { role: 'host', stateDirectory: resolve('private/host'), asset, development: true, publicOrigin: 'http://127.0.0.1:18080',
+    listenPort: 18080, controlPort: 17000, forwardPorts: [19001], ownerBridgeIds: ['alpha'],
+    limits: { maxConcurrent: 4, maxBodyBytes: 65536, maxDurationMs: 30000 },
+    identity: { ownerEmail: 'owner@example.com', connectorTtlSeconds: 60 } };
+  expect(LaunchConfigSchema.safeParse(host).success).toBe(true);
+  expect(LaunchConfigSchema.safeParse({ ...host, trust: [], connectorIssuer: {} }).success).toBe(false);
+  const command = parseCommandLine(['host', '--config', 'x', '--init', '--secrets-stdin']);
+  expect(parseSecretPacket(command, { passphrase: 'synthetic', confirmPassphrase: 'synthetic', ownerPassword: 'owner-password-12345' }).ownerPassword).toBe('owner-password-12345');
+  expect(() => parseSecretPacket(command, { passphrase: 'synthetic', confirmPassphrase: 'synthetic', ownerToken: 'old', issuerRegistrationToken: 'old' })).toThrow();
+});
+
 test('initial connector packet requires matching passphrases and exact local approval without reflecting secrets', () => {
   const command = parseCommandLine(['connector', '--config', 'x', '--init', '--secrets-stdin']);
   const packet = { passphrase: 'synthetic', confirmPassphrase: 'synthetic', enrollmentToken: 'axenr1_' + 'A'.repeat(43), approvedEndpoint: connector.localEndpoint };
@@ -65,14 +77,20 @@ test('host facade preserves public origin, confines private control Host and clo
     return Response.json({ host: request.headers.get('host'), forwarded: request.headers.get('x-forwarded-host'), path: new URL(request.url).pathname });
   } });
   const target = `http://127.0.0.1:${component.port}`;
-  const listener = await startHostListener({ publicOrigin, port, gateway: target, management: target, enrollment: target, bindings: target });
+  const listener = await startHostListener({ publicOrigin, port, identity: target });
   try {
+    const discovery = await fetch(publicOrigin + '/auth/.well-known/openid-configuration');
+    expect(discovery.ok).toBe(true); await discovery.body?.cancel();
+    const unavailable = await fetch(publicOrigin + '/b/alpha/mcp');
+    expect(unavailable.status).toBe(503); await unavailable.body?.cancel();
+    expect(contacts).toBe(1);
+    listener.activate({ gateway: target, management: target, enrollment: target, bindings: target });
     const publicRequest = await fetch(publicOrigin + '/b/alpha/mcp', { headers: { 'x-forwarded-host': 'attacker.invalid' } });
     expect(await publicRequest.json()).toEqual({ host: new URL(publicOrigin).host, forwarded: null, path: '/b/alpha/mcp' });
     const privateRequest = await fetch(publicOrigin + '/bindings/status', { method: 'POST', body: '{}' });
     expect(await privateRequest.json()).toMatchObject({ host: new URL(target).host, path: '/bindings/status' });
     const denied = await fetch(publicOrigin + '/handler'); expect(denied.status).toBe(404); await denied.body?.cancel();
-    expect(contacts).toBe(2);
+    expect(contacts).toBe(3);
     await Promise.all([listener.close(), listener.close()]);
     expect(await portClosed(port)).toBe(true);
   } finally { await listener.close(); await component.stop(true); }

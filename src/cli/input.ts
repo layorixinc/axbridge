@@ -5,10 +5,10 @@ import { readConsoleSecret } from './windows-input';
 
 const secret = z.string().min(1).max(16384).refine(value => !value.includes('\0'));
 const packet = { passphrase: secret.max(4096) };
-export interface SecretPacket { passphrase: string; confirmPassphrase?: string; ownerToken?: string; issuerRegistrationToken?: string; enrollmentToken?: string; approvedEndpoint?: string }
+export interface SecretPacket { passphrase: string; confirmPassphrase?: string; ownerPassword?: string; enrollmentToken?: string; approvedEndpoint?: string }
 export function parseSecretPacket(command: Command, input: unknown, endpoint?: string): SecretPacket {
   const schema = command.init ? command.role === 'host'
-    ? z.object({ ...packet, confirmPassphrase: secret.max(4096), ownerToken: secret, issuerRegistrationToken: secret }).strict()
+    ? z.object({ ...packet, confirmPassphrase: secret.max(4096), ownerPassword: secret.min(12).max(128) }).strict()
     : z.object({ ...packet, confirmPassphrase: secret.max(4096), enrollmentToken: z.string().regex(/^axenr1_[A-Za-z0-9_-]{43}$/), approvedEndpoint: z.string().max(4096) }).strict()
     : z.object(packet).strict();
   const parsed = schema.safeParse(input);
@@ -51,8 +51,7 @@ export async function readSecrets(command: Command, endpoint?: string): Promise<
   if (command.init) {
     value.confirmPassphrase = await prompt('Confirm vault passphrase');
     if (command.role === 'host') {
-      value.ownerToken = await prompt('Reviewed owner access token');
-      value.issuerRegistrationToken = await prompt('Issuer registration token');
+      value.ownerPassword = await prompt('Initial owner password (12-128 characters)');
     } else {
       value.approvedEndpoint = await prompt(`Approve local destination by repeating ${endpoint}`);
       value.enrollmentToken = await prompt('One-use enrollment token');

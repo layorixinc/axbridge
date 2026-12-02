@@ -169,10 +169,16 @@ export async function openBetterAuthIdentity(input: BetterAuthIdentityOptions) {
       },
     };
     const reads = new Set([base.pathname + '/jwks', base.pathname + '/.well-known/openid-configuration', base.pathname + '/.well-known/oauth-authorization-server']);
-    const writes = new Set([base.pathname + '/oauth2/token', base.pathname + '/oauth2/introspect', base.pathname + '/oauth2/revoke']);
+    const writes = new Set([base.pathname + '/oauth2/token', base.pathname + '/oauth2/introspect', base.pathname + '/oauth2/revoke',
+      base.pathname + '/sign-in/email', base.pathname + '/sign-out']);
     return {
       issuer: options.issuer, connectors,
       ownerAccessToken: () => owned(() => token(ownerClient, options.ownerResource, 'bridge:manage bridge:access')),
+      ownerSessionAccessToken: (headers: Headers) => owned(async () => {
+        const session = await auth.api.getSession({ headers });
+        if (session?.user.id !== ownerId) return null;
+        return token(ownerClient, options.ownerResource, 'bridge:manage bridge:access');
+      }),
       async handler(request: Request): Promise<Response> {
         const url = new URL(request.url);
         if (closed) return new Response(null, { status: 503 });
