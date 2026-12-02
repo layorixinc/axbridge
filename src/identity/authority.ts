@@ -5,7 +5,8 @@ import { credentialPrincipalId, isCredentialIssuer, type CredentialCatalog, type
 
 const ruleSchema = z.object({ use: z.enum(['agent', 'connector']), issuer: z.string().max(2048).refine(isCredentialIssuer),
   audience: z.string().min(1).max(2048), jwksUrl: z.string().max(2048).refine(isCredentialIssuer),
-  algorithms: z.array(z.enum(['RS256', 'PS256', 'ES256', 'EdDSA'])).min(1).max(4) }).strict();
+  algorithms: z.array(z.enum(['RS256', 'PS256', 'ES256', 'EdDSA'])).min(1).max(4),
+  profile: z.enum(['rfc9068', 'keycloak']).optional() }).strict();
 export type CredentialTrust = z.infer<typeof ruleSchema>;
 export interface CredentialAuthorityOptions {
   readonly store: CredentialCatalog;
@@ -105,8 +106,12 @@ export function createCredentialAuthority(options: CredentialAuthorityOptions): 
       const untrusted = decodeJwt(token), rule = rules.find(rule => rule.use === use && rule.issuer === untrusted.iss);
       if (!rule) return null;
       const verified = await jwtVerify(token, resolvers.get(rule.jwksUrl)!, { issuer: rule.issuer, audience: rule.audience,
-        algorithms: rule.algorithms, typ: 'at+jwt', requiredClaims: ['sub', 'jti', 'iat', 'exp', 'scope'], clockTolerance: 0 });
+        algorithms: rule.algorithms, typ: rule.profile === 'keycloak' ? 'JWT' : 'at+jwt',
+        requiredClaims: ['sub', 'jti', 'iat', 'exp', 'scope'], clockTolerance: 0 });
       const parsed = claimsSchema.safeParse(verified.payload); if (!parsed.success || closed) return null;
+      // Keycloak's JWT header alone also identifies non-access tokens. Never infer this profile.
+      if (rule.profile === 'keycloak' && (verified.payload.typ !== 'Bearer'
+        || !parsed.data.client_id || verified.payload.azp !== parsed.data.client_id)) return null;
       const claims = parsed.data, audience = typeof claims.aud === 'string' ? claims.aud : claims.aud[0]!;
       if (audience !== rule.audience || claims.iat > Math.floor(Date.now() / 1000) || claims.exp <= claims.iat) return null;
       return Object.freeze({ ...claims, aud: audience, use });

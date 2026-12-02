@@ -258,3 +258,25 @@ Omit `--only` to exercise all scenarios, including the known failing transparent
 ## Remaining platform design
 
 The intended distribution remains one platform-specific Bun executable supervising frp/cloudflared. A real Windows/Bun development host/connector dispatcher, vault input, initialization and local runtime composition now exist; no compiled shipping package is claimed. Production identity/account setup, public HTTPS/WSS composition, UI/installation UX, cross-PC NAT and hosted clients remain unverified. General web apps still need origin/cookie/redirect/asset review.
+
+## Reviewed external identity provider
+
+The first selected deployment profile is Apache-2.0 [Keycloak 26.8.2](https://github.com/keycloak/keycloak/releases/tag/26.8.2), operated separately from axbridge. Selection and an isolated compatibility test are not production account provisioning. Keycloak needs a supported Java runtime, a production database, durable signing keys/backups, TLS and reviewed administration; it is not embedded in the axbridge executable.
+
+`src/identity/keycloak.ts` exports `createKeycloakRealm({ realm, ownerClientId, ownerClientSecret, ownerAudience, connectorAudience, connectorTtlSeconds? })`. Its returned import contains a bootstrap secret: write it only with the private-file facilities, never to stdout, a checked-in JSON file, an environment variable or a command argument. Use a new dedicated realm, distinct HTTPS audience identifiers and a high-entropy owner secret. The profile requires TLS, disables browser/password grants on the owner machine account and gives dynamically registered connectors only the default `connector:connect` scope/audience. It does not create an administrator or human login.
+
+After an operator reviews and imports that realm, obtain an expiring, count-limited initial access token through Keycloak administration. Keycloak 26.8 administration requires the correct admin API audience and `kc-admin-api` scope as well as realm client-management permission; do not disable these checks. Pass the initial token through the existing host-init secret input; keep it in the host vault. Connectors receive only their own enrollment/client credentials. The runtime never receives an admin service-account credential.
+
+Configure each host trust entry with `profile: "keycloak"`, the exact realm issuer URL, its discovered/pinned JWKS URL, the corresponding owner/connector audience and allowed signing algorithms. Configure `connectorIssuer` with that same realm issuer and connector audience. Omitted profile still requires RFC9068 `at+jwt`; there is no automatic token-type fallback. Keycloak mode additionally checks `typ: JWT` in the signed header, `typ: Bearer` in the signed payload and matching nonempty `client_id`/`azp`. Realm audience mappers define the resource boundary; a caller-supplied `resource` parameter is not authorization.
+
+Owner access tokens remain pinned to a concrete reviewed `jti`; obtaining a new token does not automatically register it in host policy. Owner credential replacement remains a reviewed lifecycle gate, not a browser login flow. Deleting an issuer client prevents future issuance but does not revoke an already issued JWT instantly: use axbridge's durable credential revocation/active-access invalidation and bounded expiry. Do not read/update a Keycloak registration client using its single-use registration access token before the adapter's DELETE cleanup.
+
+Run the real isolated compatibility scenario with verified, unpacked distributions:
+
+```sh
+bun scripts/verify-cli.ts --frp-dir /absolute/path/to/frp_0.72.0_release --keycloak-dir /absolute/path/to/keycloak-26.8.2
+```
+
+The verifier copies only distribution libraries/default cache configuration into a new private test home, starts an actual Java server on isolated loopback ports, and imports synthetic service accounts. Test-only HTTP/H2 and the realm-local provisioning identity are confined to that home; they are not deployment defaults. No live Keycloak instance, existing account, DNS or Tunnel is modified.
+
+Observed: the real Keycloak scenario passed protected registration/count-limit checks, connector-to-owner scope denial, client deletion/no further issuance, actual modern/legacy MCP, renewal, issuer/host/connector restart, forced-parent cleanup and unpublish. The final affected suites passed 30 tests/162 assertions and type checking. Test state was removed; no production database/TLS, real account, public deployment or hosted-client compatibility is claimed. See [the exact evidence and limits](ARCHITECTURE.md#observed-keycloak-compatibility-proof).

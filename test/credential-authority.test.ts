@@ -111,6 +111,34 @@ test('signature, issuer, subject, jti, audience, type, time and scope failures d
   expect(await f.verify('x'.repeat(16385))).toBeNull();
 });
 
+test('Keycloak access tokens require explicit trust and still use durable host policy', async () => {
+  const f = await fixture(); f.store.register(f.definition());
+  const token = await f.mint({ typ: 'Bearer', client_id: 'machine-a', azp: 'machine-a', bridgeIds: ['beta'] }, { typ: 'JWT' });
+  expect(await f.verify(token)).toBeNull();
+  const authority = createCredentialAuthority({ store: f.store, trust: f.trust.map(rule => ({ ...rule, profile: 'keycloak' as const })), allowLoopbackHttp: true });
+  cleanup.push(() => authority.close());
+  const lease = await authority.verify({ use: 'agent', authorization: `Bearer ${token}` });
+  expect(lease?.credentialId).toBe('host-assigned-a');
+  expect(lease?.bridgeIds).toEqual(['alpha']);
+  authority.revoke('host-assigned-a');
+  expect(lease?.revoked.aborted).toBe(true);
+  expect(await authority.verify({ use: 'agent', authorization: `Bearer ${token}` })).toBeNull();
+});
+
+test('Keycloak profile rejects signed token-purpose and authorized-client substitutions', async () => {
+  const f = await fixture(); f.store.register(f.definition());
+  const authority = createCredentialAuthority({ store: f.store, trust: f.trust.map(rule => ({ ...rule, profile: 'keycloak' as const })), allowLoopbackHttp: true });
+  cleanup.push(() => authority.close());
+  for (const extra of [
+    { typ: 'ID' }, { typ: 'Refresh' }, { typ: 'RegistrationAccessToken' }, { typ: undefined },
+    { azp: 'other-client' }, { azp: undefined }, { client_id: undefined }, { client_id: '' },
+  ]) {
+    const token = await f.mint({ typ: 'Bearer', client_id: 'machine-a', azp: 'machine-a', ...extra }, { typ: 'JWT' });
+    expect(await authority.verify({ use: 'agent', authorization: `Bearer ${token}` })).toBeNull();
+  }
+  expect(await authority.inspectIssuerToken('agent', await f.mint({ typ: 'Bearer', client_id: 'machine-a', azp: 'machine-a' }))).toBeNull();
+});
+
 test('revocation commits before returning and aborts only its credential, persistently', async () => {
   const f = await fixture(); f.store.register(f.definition());
   f.store.register(f.definition({ credentialId: 'other-id', tokenId: 'other-jti' }));
