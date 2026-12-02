@@ -70,6 +70,13 @@ export function createPublicationService(options: {
       scope(lease, operation.receipt.bridgeId);
       return operation.receipt;
     },
+    async getRequestOperation(authorization: string, id: string): Promise<OperationReceipt> {
+      if (!z.uuid().safeParse(id).success) throw new PublicationError(400, 'invalid_request_id');
+      const lease = await actor(authorization), operation = options.operations.byRequest(lease.principal.id, id);
+      if (!operation) throw new PublicationError(404, 'operation_not_found');
+      scope(lease, operation.receipt.bridgeId);
+      return operation.receipt;
+    },
     close(): Promise<void> {
       if (!closing) {
         closed = true;

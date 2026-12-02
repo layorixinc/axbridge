@@ -108,6 +108,12 @@ export function createEnrollmentService(options: {
       creator(op); const registered = enrollments.redeem(enrollmentToken, Date.now());
       return { version: 1, bridgeId: op.bridgeId, connectorId: op.connectorId, credential: text, expiresAt: registered.expiresAt, connection: 'registered' };
     },
+    async recent(authorization: string, bridgeId: string) {
+      const permission = await manage(authorization, bridgeId);
+      return enrollments.recent(bridgeId).filter(op => credentialPrincipalId(op.owner) === permission.lease.principal.id)
+        .map(op => ({ version: 1 as const, operationId: op.operationId, bridgeId: op.bridgeId, connectorId: op.connectorId,
+          state: op.state, expiresAt: op.expiresAt, issuerCleanup: op.issuerCleanup }));
+    },
     async status(authorization: string, id: string) {
       const op = enrollments.get(id); if (!op) throw new EnrollmentError(404, 'enrollment_not_found');
       await manage(authorization, op.bridgeId);

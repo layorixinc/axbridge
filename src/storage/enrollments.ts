@@ -10,6 +10,7 @@ export function createEnrollmentRepository(db: Database, catalog: CredentialCata
   const byHash = db.query<unknown, [string]>(select + ' WHERE token_hash=?');
   const byClient = db.query<unknown, [string]>(select + ' WHERE client_key=?');
   const byCredential = db.query<unknown, [string]>(select + " WHERE current_credential_id=? AND state='registered'");
+  const recent = db.query<unknown, [string]>(select + " WHERE json_extract(record, '$.bridgeId')=? ORDER BY rowid DESC LIMIT 100");
   const update = db.query('UPDATE enrollments SET state=?,record=?,client_key=?,current_credential_id=? WHERE id=?');
   const rowSchema = z.object({ state: z.string(), record: z.string() }).strict();
   function decode(value: unknown): EnrollmentOperation | null {
@@ -54,6 +55,7 @@ export function createEnrollmentRepository(db: Database, catalog: CredentialCata
       }).immediate();
     },
     get,
+    recent(bridgeId) { return recent.all(bridgeId).map(row => decode(row)!); },
     byToken(token) { return decode(byHash.get(enrollmentHash(token))); },
     byClient(issuer, clientId) { return decode(byClient.get(JSON.stringify([issuer, clientId]))); },
     byCredential(credentialId) { return decode(byCredential.get(credentialId)); },

@@ -15,10 +15,12 @@ import { startHostGateway } from './host';
 import { startHostListener } from './listener';
 import { closeResources, launchAssets, markInitialized, stateDirectory, status } from './launch-state';
 import { openHostIdentity, createHostTokenPolicy, startHostIdentityServer } from './host-identity';
+import { createOwnerManagement, type OwnerManagement } from './owner-management';
 
 export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket, initialize: boolean, signal: AbortSignal) {
   const resources: Array<() => unknown | Promise<unknown>> = [];
   let listener: Awaited<ReturnType<typeof startHostListener>> | undefined, ready = false;
+  let ownerManagement: OwnerManagement | undefined;
   try {
     const state = await stateDirectory(config, initialize);
     const vault = await (initialize ? createVault : openVault)({ directory: join(state, 'vault'), passphrase: secrets.passphrase }); resources.push(() => vault.close());
@@ -32,7 +34,7 @@ export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket
     if (initialize) {
       await markInitialized(state, 'host'); status('initialized', { role: 'host' }); return;
     }
-    const authentication = startHostIdentityServer({ publicOrigin: config.publicOrigin, identity: embedded.identity, policy, ready: () => ready });
+    const authentication = startHostIdentityServer({ publicOrigin: config.publicOrigin, identity: embedded.identity, policy, ready: () => ready, management: () => ownerManagement });
     resources.push(() => authentication.close());
     listener = await startHostListener({ publicOrigin: config.publicOrigin, port: config.listenPort, identity: authentication.url });
     resources.push(() => listener!.close());
@@ -42,8 +44,10 @@ export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket
       forwardPorts: config.forwardPorts, allowLoopbackHttp: config.development, signal }); resources.push(() => native.close());
     const publication = createPublicationService({ bridges: hosts.bridges, operations: hosts.publications, bindings: native.bindings, credentials: authority }); resources.push(() => publication.close());
     const management = createPublicationServer({ service: publication, publicOrigin: config.publicOrigin, allowLoopbackHttp: config.development }); resources.push(() => management.close());
-    const enrollment = createEnrollmentServer({ service: createEnrollmentService({ catalog: credentials, enrollments: credentials.enrollments,
-      authority, bridges: hosts.bridges, vault, issuer: embedded.identity.connectors }), publicOrigin: config.publicOrigin, allowLoopbackHttp: config.development }); resources.push(() => enrollment.close());
+    const enrollmentService = createEnrollmentService({ catalog: credentials, enrollments: credentials.enrollments,
+      authority, bridges: hosts.bridges, vault, issuer: embedded.identity.connectors });
+    const enrollment = createEnrollmentServer({ service: enrollmentService, publicOrigin: config.publicOrigin, allowLoopbackHttp: config.development }); resources.push(() => enrollment.close());
+    ownerManagement = createOwnerManagement({ publicOrigin: config.publicOrigin, bridgeIds: config.ownerBridgeIds, publication, enrollment: enrollmentService, issue: policy.issue });
     const gateway = await startHostGateway({ role: 'host', publicOrigin: config.publicOrigin, listen: { hostname: '127.0.0.1', port: 0 },
       stateDirectory: state, limits: config.limits }, { bridges: hosts.bridges, bindings: native.bindings, credentials: authority }); resources.push(() => gateway.close());
     listener.activate({ gateway: `http://127.0.0.1:${gateway.address.port}`, management: management.url, enrollment: enrollment.url, bindings: native.controlUrl });

@@ -32,6 +32,8 @@ export function enrollmentHash(token: string): string {
 export interface EnrollmentRepository {
   begin(seed: EnrollmentSeed, now: number): EnrollmentOperation;
   get(operationId: string): EnrollmentOperation | null;
+  /** Latest 100 durable operations for a bridge; caller must enforce owner policy. */
+  recent(bridgeId: string): EnrollmentOperation[];
   byToken(token: string): EnrollmentOperation | null;
   byClient(issuer: string, clientId: string): EnrollmentOperation | null;
   byCredential(credentialId: string): EnrollmentOperation | null;

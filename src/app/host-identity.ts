@@ -8,6 +8,8 @@ import type { CredentialStore } from '../storage/credential-store';
 import { bridgePath } from '../bridge/model';
 import { HOSTED_CLIENT_PROFILES, HOSTED_SCOPES, hostedAuthorizationQuery } from '../identity/hosted-contracts';
 import { loginPage, consentPage, accessPage, authCss, authJs, authHtml } from '../ui/auth';
+import type { OwnerManagement } from './owner-management';
+import { managementPage, managementCss, managementJs } from '../ui/management';
 
 const bootstrapRef = 'host:embedded-identity';
 const bootstrapSchema = z.object({ secret: z.string().min(32).max(4096), password: z.string().min(12).max(128),
@@ -98,6 +100,7 @@ export async function createHostTokenPolicy(identity: Identity, authority: Crede
 
 export function startHostIdentityServer(options: {
   publicOrigin: string; identity: Identity; policy: Awaited<ReturnType<typeof createHostTokenPolicy>>; ready: () => boolean;
+  management?: () => OwnerManagement | undefined;
 }) {
   const expectedHost = new URL(options.publicOrigin).host; let active = 0;
   const json = (value: unknown, status = 200) => Response.json(value, { status,
@@ -116,6 +119,18 @@ export function startHostIdentityServer(options: {
           return json({ code: 'query_credentials_not_supported' }, 400);
         if (request.method === 'GET' && (path === '/auth/ui.css' || path === '/auth/ui.js'))
           return new Response(path.endsWith('.css') ? authCss : authJs, { headers: { 'content-type': path.endsWith('.css') ? 'text/css' : 'text/javascript', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+        if (request.method === 'GET' && (path === '/owner/ui.css' || path === '/owner/ui.js'))
+          return new Response(path.endsWith('.css') ? managementCss : managementJs, { headers: { 'content-type': path.endsWith('.css') ? 'text/css' : 'text/javascript', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+        if (request.method === 'GET' && path === '/') return Response.redirect(options.publicOrigin + '/owner', 303);
+        if (request.method === 'GET' && path === '/owner') {
+          if (!options.ready()) return json({ code: 'host_starting' }, 503);
+          return await options.identity.isOwnerSession(request.headers) ? authHtml(managementPage()) : Response.redirect(options.publicOrigin + '/auth/login', 303);
+        }
+        if (/^\/owner\/(?:bridges(?:\/[a-z0-9-]{1,63}\/publication)?|(?:operations|requests)\/[a-f0-9-]{36}|enrollments(?:\/[a-f0-9-]{36}(?:\/revoke)?)?)$/.test(path)) {
+          const management = options.management?.();
+          if (!options.ready() || !management) return json({ code: 'host_starting' }, 503);
+          return await management(canonical);
+        }
         if (request.method === 'GET' && path === '/auth/login') {
           const query = hostedAuthorizationQuery(url.searchParams);
           return query === null ? json({ code: 'invalid_authorization' }, 400) : authHtml(loginPage(query));

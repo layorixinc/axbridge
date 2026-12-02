@@ -83,6 +83,10 @@ export function createPublicationRepository(options: {
       options.guard(); const row = byId.get(id);
       return row ? { ownerId: row.ownerId, requestId: row.requestId, receipt: receipt(row) } : null;
     },
+    byRequest(ownerId, requestId) {
+      options.guard(); const row = byRequest.get(ownerId, requestId);
+      return row ? { ownerId: row.ownerId, requestId: row.requestId, receipt: receipt(row) } : null;
+    },
     finish(id, error) {
       options.guard(); if (!lock) throw new Error('Publication worker not claimed');
       return db.transaction(() => {

@@ -14,6 +14,7 @@ export interface PublicationRepository {
   /** Synchronous atomic command+policy commit. No await between this return and binding invalidation. */
   accept(ownerId: string, input: PublicationMutation): { readonly fresh: boolean; readonly receipt: OperationReceipt };
   get(operationId: string): PublicationOperation | null;
+  byRequest(ownerId: string, requestId: string): PublicationOperation | null;
   finish(operationId: string, error?: 'interrupted' | 'native_cleanup_failed'): OperationReceipt;
 }
 export class PublicationError extends Error {

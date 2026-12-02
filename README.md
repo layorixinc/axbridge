@@ -4,7 +4,7 @@ Publish local applications through an authenticated gateway and an outbound conn
 
 ## Module structure and contracts
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. The Windows/Bun development host embeds Better Auth/SQLite, owner initialization/sign-in, scoped bearer issuance, management/enrollment/MCP routing and owned native transport. Actual public HTTPS/WSS and a separate Windows PC's connector/MCP passed isolated acceptance. Owner login/consent/client controls and code/PKCE/refresh/revocation are implemented. After the bounded connector-recovery fix, actual Claude web and ChatGPT Plugins each completed OAuth and real MCP read/write/read against disposable data; server receipts confirmed both writes. This is not Codex Cloud execution, continuous-operation or shipping-release acceptance. Full management UI remains a separate gate.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. The Windows/Bun development host embeds Better Auth/SQLite, owner initialization/sign-in, scoped bearer issuance, management/enrollment/MCP routing and owned native transport. Actual public HTTPS/WSS and a separate Windows PC's connector/MCP passed isolated acceptance. Owner login/consent/client controls and code/PKCE/refresh/revocation are implemented. After the bounded connector-recovery fix, actual Claude web and ChatGPT Plugins each completed OAuth and real MCP read/write/read against disposable data; server receipts confirmed both writes. The owner bridge-management console is implemented and verified with real local CLI/native processes. This is not Codex Cloud execution, continuous-operation, public management-UI deployment or shipping-release acceptance.
 
 ### Development CLI
 
@@ -389,3 +389,27 @@ Run the isolated wire/SDK comparison with `bun scripts/verify-interrupted-respon
 On Windows/Bun 1.4.2 with MCP SDK 2.4.0, both negotiated protocols (`2025-11-25` and `2026-07-28`) delivered EOF within 0–1 ms, but the tool promise remained pending and rejected only at its configured 1.2-second timeout. Direct and gateway paths behaved alike; each invoked the handler once and left zero gateway exchanges. EOF is not a terminal JSON-RPC response, and closing an HTTP response does not necessarily settle a client tool promise.
 
 This isolates an SDK waiting behavior, not Claude's private implementation or its exact timeout. No product transport change was justified. The existing actual-hosted lifecycle evidence remains the browser proof; this diagnostic did not rerun Claude/ChatGPT or Cloudflare. For the previously observed Claude stale turn, use its actual **Send now** control with a fresh read-only request after recovery; never automatically retry an interrupted write whose outcome is unknown. See [diagnostic evidence and limits](ARCHITECTURE.md#interrupted-response-investigation).
+
+## Owner bridge management
+
+Open `/owner` on the running host (or follow **Manage bridges** from `/auth/access`). Sign in with the configured owner account. The console manages only the launch configuration's reviewed `ownerBridgeIds`; it does not create arbitrary routes or accept an upstream URL. The connector still approves its local MCP endpoint on its own PC.
+
+- Create a registration, publish/unpublish using its displayed revision, and explicitly refresh connection status. **Published / waiting** is not **Ready**.
+- Issue a 120-second one-use enrollment token. Its actual expiry can be earlier if the issuing credential expires. Enter it in the connector's private prompt. The page does not persist the token, and refresh/navigation clears it.
+- Read the latest 100 durable enrollment summaries per bridge, check an older enrollment by operation ID, and revoke its connector grant. Issuer cleanup is displayed separately.
+- Inspect publication receipts by operation ID or reconcile an uncertain write by **request ID**. These are distinct identifiers. Accepted does not mean applied; check again to observe the final receipt. Writes are never retried automatically.
+- Follow **Client access** to revoke/reset a reviewed hosted client without revoking other clients. Unpublish and revocation require confirmation.
+
+The browser façade keeps management bearer credentials server-side. Mutations require a valid owner session, exact same-origin `Origin` and JSON. Existing bearer-only management and MCP authentication remain separate. Responses are non-cacheable, and the UI retains the existing restrictive CSP.
+
+| Method | Browser façade |
+|---|---|
+| GET / POST | `/owner/bridges` — status list / registration |
+| POST | `/owner/bridges/:id/publication` |
+| GET | `/owner/operations/:operationId`, `/owner/requests/:requestId` |
+| POST | `/owner/enrollments` |
+| GET / POST | `/owner/enrollments/:operationId` / `…/:operationId/revoke` |
+
+Repeat the isolated Windows/native browser scenario with `bun scripts/verify-owner-ui.ts --frp-dir C:/private/verified-frp-0.72.0`. The first private stdin line is JSON containing `passphrase`, `ownerPassword` and `connectorPassphrase`. The fixture reports its ephemeral origin and synthetic owner email; sign in through the real page. To connect its disposable loopback MCP server, send `{"command":"connect","enrollmentToken":"<token from the page>"}` through that same private stdin pipe. Send `q` to stop owned roles and remove temporary state. Never put these secrets in command arguments or logs. No Cloudflare route, real application or external account is involved.
+
+Observed evidence: [owner console acceptance](ARCHITECTURE.md#observed-owner-bridge-management-proof). Public UI deployment, arbitrary bridge provisioning, multi-user authorization and packaged distribution are not claimed.
