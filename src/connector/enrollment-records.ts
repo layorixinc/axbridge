@@ -21,8 +21,8 @@ export const EnrollmentSeedSchema = z.object(seedShape).strict();
 export const EnrollmentOperationSchema = z.object({ ...seedShape,
   state: z.enum(['provisioning', 'issued', 'registered', 'failed', 'indeterminate', 'revoked']),
   client: IssuerClientSchema.nullable(), definition: CredentialDefinitionSchema.nullable(), tokenIat: z.number().int().nonnegative(),
-  /** Predecessor credential still serving an overlapped renewal; revoked by the next rotation or by enrollment revocation. */
-  retiringCredentialId: z.string().min(1).max(256).nullable().default(null),
+  /** Predecessor credentials still serving overlapped renewals (newest last). Revoked once past expiry plus drain grace, or by enrollment revocation. */
+  retiringCredentialIds: z.array(z.string().min(1).max(256)).max(4).default([]),
   issuerCleanup: z.enum(['unknown', 'deleted']),
 }).strict();
 export type EnrollmentSeed = z.infer<typeof EnrollmentSeedSchema>;

@@ -4,7 +4,8 @@ import { ConnectorFailure, connectorFailure } from './failure';
 interface RecoveryOptions {
   signal: AbortSignal;
   renewalLeadMs: number;
-  renew(): Promise<unknown>;
+  /** Resolves the renewed credential; its accessToken keeps a retiring predecessor's native heartbeats valid while it drains. */
+  renew(): Promise<{ accessToken?: string } | unknown>;
   connect(): Promise<ConnectorSession>;
   report(event: string, fields: Record<string, string | number>): void;
 }
@@ -36,13 +37,17 @@ function fields(reason: ConnectorFailure): Record<string, string | number> {
 export async function runConnectorRecovery(options: RecoveryOptions): Promise<void> {
   const { signal, report } = options;
   let session: ConnectorSession | undefined, reconnecting = false;
-  /** Retiring predecessors: drained in the background; a cancellation cuts the drain short and shutdown awaits them. */
-  const draining = new Set<Promise<void>>();
-  const retire = (predecessor: ConnectorSession) => {
-    const done = predecessor.stop(2000, DRAIN_MS).catch(() => { report('connection_failed', { code: 'cleanup_failed', phase: 'shutdown', generation: predecessor.assignment.generation }); })
-      .finally(() => { draining.delete(done); });
-    draining.add(done);
+  /** Retiring predecessors: drained in the background; each renewal hands them the newest credential so their native heartbeats stay valid. */
+  const draining = new Map<ConnectorSession, Promise<void>>();
+  const retire = (predecessor: ConnectorSession, token?: string) => {
+    const done = (token ? predecessor.adoptSuccessorToken(token).catch(() => {}) : Promise.resolve())
+      .then(() => predecessor.stop(2000, DRAIN_MS)).catch(() => { report('connection_failed', { code: 'cleanup_failed', phase: 'shutdown', generation: predecessor.assignment.generation }); })
+      .finally(() => { draining.delete(predecessor); });
+    draining.set(predecessor, done);
   };
+  const tokenOf = (renewed: unknown) => renewed && typeof renewed === 'object' && typeof (renewed as { accessToken?: unknown }).accessToken === 'string' ? (renewed as { accessToken: string }).accessToken : undefined;
+  /** Host admission accepts the successor credential only for promoted-away generations, so active sessions never adopt early. */
+  const refreshDraining = async (token: string | undefined) => { if (token) for (const retiring of draining.keys()) await retiring.adoptSuccessorToken(token).catch(() => {}); };
   async function stop() {
     const previous = session; session = undefined;
     if (previous) try { await previous.stop(2000); }
@@ -80,12 +85,13 @@ export async function runConnectorRecovery(options: RecoveryOptions): Promise<vo
         // Overlap: the predecessor keeps serving while the successor is renewed, connected and confirmed.
         const predecessor = session; let successor: ConnectorSession | undefined, phase: 'renew' | 'native' = 'renew';
         try {
-          await options.renew(); if (signal.aborted) { await stop(); return; }
+          const token = tokenOf(await options.renew()); if (signal.aborted) { await stop(); return; }
           phase = 'native'; successor = await options.connect(); await successor.ready;
           if (signal.aborted) { session = successor; await stop(); try { await predecessor.stop(2000); } catch { /* shutdown */ } return; }
           session = successor;
           report('ready', { bridgeId: successor.assignment.bridgeId, generation: successor.assignment.generation });
-          retire(predecessor);
+          await refreshDraining(token); // The host admits the newest credential for every retiring generation once the successor is confirmed.
+          retire(predecessor, token);
         } catch (error) {
           const reason = connectorFailure(error, phase);
           if (successor) try { await successor.stop(2000); } catch { /* fall back to the predecessor shutdown below */ }

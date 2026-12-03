@@ -90,9 +90,8 @@ export async function renewConnector(options: { store: ConnectorStore; signal: A
       method: 'POST', headers: { authorization: `Bearer ${token.access_token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ version: 1 }), redirect: 'error', signal: AbortSignal.any([options.signal, AbortSignal.timeout(10_000)]),
     }, 'renew', options.signal), 'renew'));
-  try {
-    await options.store.replaceCredential(old.credentialId, ConnectorCredentialSchema.parse({ ...old, accessToken: token.access_token,
-      credentialId: receipt.credentialId, expiresAt: receipt.expiresAt }));
-  } catch { throw new ConnectorFailure('operation_failed', 'storage'); }
-  return configuration;
+  const renewed = ConnectorCredentialSchema.parse({ ...old, accessToken: token.access_token, credentialId: receipt.credentialId, expiresAt: receipt.expiresAt });
+  try { await options.store.replaceCredential(old.credentialId, renewed); }
+  catch { throw new ConnectorFailure('operation_failed', 'storage'); }
+  return { ...configuration, accessToken: renewed.accessToken, credentialId: renewed.credentialId, expiresAt: renewed.expiresAt };
 }

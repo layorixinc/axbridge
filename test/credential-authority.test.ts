@@ -126,14 +126,17 @@ test('revocation commits before returning and aborts only its credential, persis
   expect(await authority.verify({ use: 'agent', authorization: `Bearer ${await f.mint()}` })).toBeNull();
 });
 
-test('catalog expiry and revocation through another connection invalidate active leases', async () => {
+test('revocation through another connection invalidates active leases; plain expiry denies new verification without signalling revocation', async () => {
   const f = await fixture(); f.store.register(f.definition());
   const lease = await f.verify(await f.mint()); expect(lease).not.toBeNull();
   const external = openCredentialStore(f.path); cleanup.push(() => external.close()); external.revoke('host-assigned-a');
   await abort(lease!.revoked); expect(await f.verify(await f.mint())).toBeNull();
   f.store.register(f.definition({ credentialId: 'short', tokenId: 'short', expiresAt: Date.now() + 800 }));
   const short = await f.verify(await f.mint({ jti: 'short' })); expect(short).not.toBeNull();
-  await abort(short!.revoked); expect(await f.verify(await f.mint({ jti: 'short' }))).toBeNull();
+  await Bun.sleep(1300); expect(await f.verify(await f.mint({ jti: 'short' }))).toBeNull();
+  // Consumers own expiry timing (grace for retiring bindings); only revocation aborts the lease signal.
+  expect(short!.revoked.aborted).toBe(false);
+  f.authority.revoke('short'); expect(short!.revoked.aborted).toBe(true);
 });
 
 test('revoke during a real pending JWKS request cannot install a late lease', async () => {

@@ -60,3 +60,17 @@ test('a confirmed binding admits one successor on a spare port and promotion kee
   expect(old.invalidated.aborted).toBe(true); expect(bindings.get('alpha')!.binding.generation).toBe(successor.generation);
   expect(bindings.invalidate('alpha')).toEqual(successor); expect(bindings.get('alpha')).toBeNull();
 });
+test('a retiring predecessor keeps serving past its credential expiry until the retire grace ends, but revocation still ends it', async () => {
+  const revoked = new AbortController(), ports = new Set<number>(); let generation = 0;
+  const credential: CredentialLease = { credentialId: 'a', principal: { id: 'owner' }, use: 'connector', capabilities: ['connector:connect'], bridgeIds: ['alpha'], expiresAt: Date.now() + 400, revoked: revoked.signal };
+  const bindings = createBindings({ bridges: { get: () => registration }, ports: [45678, 45679], nextGeneration: () => ++generation,
+    nativeOnline: async () => true, portClosed: async p => !ports.has(p), probe: async () => true, withdrawalTimeoutMs: 30, retireGraceMs: 1200 });
+  const first = await bindings.provision(registration, credential); ports.add(first.forwardPort); await bindings.confirm(first);
+  const fresh: CredentialLease = { ...credential, credentialId: 'b', expiresAt: Date.now() + 60_000 };
+  const successor = await bindings.provision(registration, fresh); ports.add(successor.forwardPort); expect(await bindings.confirm(successor)).toBe(true);
+  const old = bindings.get('alpha'); expect(old!.binding.generation).toBe(successor.generation);
+  await Bun.sleep(600); // predecessor credential expired; within grace
+  expect(bindings.ticket(first, 'a')).not.toBeNull();
+  await Bun.sleep(1200); // retire grace (counted from expiry) exhausted
+  expect(bindings.ticket(first, 'a')).toBeNull();
+});

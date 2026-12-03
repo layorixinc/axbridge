@@ -12,6 +12,8 @@ export interface FrpHookOptions {
   maxSessions: number;
   maxProxiesPerSession: number;
   requestTimeoutMs: number;
+  /** Bounded operational diagnostics (reason codes and generations only). */
+  report?(event: 'heartbeat_denied', fields: { op: string; reason: string; generations: string }): void;
 }
 export interface FrpHookServer {
   readonly url: string;
@@ -48,10 +50,13 @@ const connectionSchema = z.object({ user: userSchema, proxy_name: z.string(), pr
 const proofSchema = z.object({ user: userSchema, privilege_key: z.string().min(1).max(16384), run_id: z.string().optional() });
 const closeSchema = z.object({ user: userSchema, proxy_name: z.string() });
 
-function live(credential: CredentialLease | null): credential is ConnectorLease {
+/** Shape and revocation only; expiry is decided per operation (a retiring proxy may rotate to the successor credential). */
+function authentic(credential: CredentialLease | null): credential is ConnectorLease {
   return Boolean(credential && credential.use === 'connector' && credential.credentialId && credential.principal.id
-    && credential.capabilities.includes('connector:connect') && credential.bridgeIds.length
-    && !credential.revoked.aborted && Number.isFinite(credential.expiresAt) && credential.expiresAt > Date.now());
+    && credential.capabilities.includes('connector:connect') && credential.bridgeIds.length && !credential.revoked.aborted && Number.isFinite(credential.expiresAt));
+}
+function live(credential: CredentialLease | null): credential is ConnectorLease {
+  return authentic(credential) && credential.expiresAt > Date.now();
 }
 
 /** Private native callback listener. It never issues credentials or declares a binding ready. */
@@ -75,7 +80,7 @@ export function startFrpHookServer(options: FrpHookOptions): FrpHookServer {
   const lookup = (user: z.infer<typeof userSchema>): Session | undefined => {
     const session = sessions.get(user.run_id);
     if (!session) return;
-    if (!live(session.credential)) { remove(session); return; }
+    if (!authentic(session.credential)) { remove(session); return; }
     if (user.user !== session.runId || user.metas.axbridge_session !== session.epoch) return;
     return session;
   };
@@ -101,7 +106,7 @@ export function startFrpHookServer(options: FrpHookOptions): FrpHookServer {
           const credential = await options.credentials.verify({ use: 'connector', token: content.privilege_key });
           guard();
           if (!live(credential)) return denied;
-          for (const session of sessions.values()) if (!live(session.credential)) remove(session);
+          for (const session of sessions.values()) if (!authentic(session.credential)) remove(session);
           const requested = content.run_id ? sessions.get(content.run_id) : undefined;
           if (requested && requested.credential.credentialId !== credential.credentialId) return denied;
           const previous = byCredential.get(credential.credentialId);
@@ -144,20 +149,26 @@ export function startFrpHookServer(options: FrpHookOptions): FrpHookServer {
         }
         if (parsed.op === 'Ping' || parsed.op === 'NewWorkConn') {
           const content = proofSchema.parse(parsed.content), session = lookup(content.user);
-          if (!session || (parsed.op === 'NewWorkConn' && content.run_id !== session.runId)) return denied;
+          const deny = (reason: string, generations: number[] = session ? [...session.proxies.values()].map(c => c.generation) : []) => { options.report?.('heartbeat_denied', { op: parsed.op, reason, generations: generations.join(',') }); return denied; };
+          if (!session || (parsed.op === 'NewWorkConn' && content.run_id !== session.runId)) return deny('unknown_session');
           const credential = await options.credentials.verify({ use: 'connector', token: content.privilege_key });
           guard();
-          if (lookup(content.user) !== session || !live(credential)
-              || credential.credentialId !== session.credential.credentialId
-              || credential.principal.id !== session.credential.principal.id) return denied;
+          // The credential may rotate to the enrollment successor while a proxy drains; admission decides per claim, the principal never changes.
+          const rotating = credential !== null && credential.credentialId !== session.credential.credentialId;
+          if (lookup(content.user) !== session) return deny('session_gone');
+          if (!live(credential)) return deny(credential ? 'presented_expired_or_revoked' : 'presented_invalid');
+          if (credential.principal.id !== session.credential.principal.id) return deny('principal_mismatch');
+          if (rotating && session.proxies.size === 0) return deny('rotation_without_proxy');
           for (const claim of session.proxies.values()) {
-            if (!await options.admission.authorize(credential, claim)) { remove(session); return denied; }
+            if (!await options.admission.authorize(credential, claim)) { if (!rotating) remove(session); return deny(rotating ? 'successor_not_admitted' : 'claim_not_admitted'); }
             guard();
           }
+          // byCredential stays with the successor's own session; the retiring session is reachable by run_id only.
+          if (rotating && byCredential.get(session.credential.credentialId) === session) byCredential.delete(session.credential.credentialId);
           session.credential.revoked.removeEventListener('abort', session.revoked);
           session.credential = credential;
           credential.revoked.addEventListener('abort', session.revoked, { once: true });
-          if (!live(credential)) { remove(session); return denied; }
+          if (!live(credential)) { remove(session); return deny('presented_expired_or_revoked'); }
           return unchanged;
         }
         const content = closeSchema.parse(parsed.content), session = lookup(content.user);

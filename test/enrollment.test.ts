@@ -123,23 +123,25 @@ test('owner revocation during issuance cannot activate a late result', async () 
   await expect(pending).rejects.toMatchObject({ status: 403 }); expect(f.removed()).toBe(1);
 });
 
-test('renewal keeps the previous credential serving until expiry or the next rotation; revocation clears both', async () => {
+test('renewal retires predecessors for the drain grace instead of revoking them; owner revocation clears every live credential', async () => {
   const f = await fixture(), invitation = await f.invite(), result = await f.service.redeem(invitation.enrollmentToken);
   const bundle = parseConnectorCredential(result.credential), initial = await f.authority.verify({ use: 'connector', token: bundle.accessToken });
   const fresh = await f.mint(crypto.randomUUID(), bundle.clientId), renewed = await f.service.renew(`Bearer ${fresh}`);
   expect(renewed.credentialId).not.toBe(bundle.credentialId);
-  // Overlapped renewal: the predecessor binding must keep serving while the successor connects.
+  // Overlapped renewal: the predecessor binding must keep serving while the successor connects and drains.
   expect(initial?.revoked.aborted).toBe(false);
   expect(await f.authority.verify({ use: 'connector', token: bundle.accessToken })).not.toBeNull();
   expect(await f.authority.verify({ use: 'connector', token: fresh })).not.toBeNull();
   expect((await f.service.renew(`Bearer ${fresh}`)).credentialId).toBe(renewed.credentialId);
   const second = await f.mint(crypto.randomUUID(), bundle.clientId); await f.service.renew(`Bearer ${second}`);
-  expect(initial?.revoked.aborted).toBe(true); // at most two live credentials per enrollment
-  expect(await f.authority.verify({ use: 'connector', token: bundle.accessToken })).toBeNull();
+  // A second rotation inside the grace window must not cut a predecessor that may still be draining.
+  expect(initial?.revoked.aborted).toBe(false);
   expect(await f.authority.verify({ use: 'connector', token: fresh })).not.toBeNull();
   f.authority.revoke((await f.service.renew(`Bearer ${second}`)).credentialId);
   await expect(f.service.renew(`Bearer ${await f.mint(crypto.randomUUID(), bundle.clientId)}`)).rejects.toMatchObject({ status: 403 });
   await f.service.revoke(f.authorization, invitation.operationId);
+  expect(initial?.revoked.aborted).toBe(true);
+  expect(await f.authority.verify({ use: 'connector', token: bundle.accessToken })).toBeNull();
   expect(await f.authority.verify({ use: 'connector', token: fresh })).toBeNull();
   expect(await f.authority.verify({ use: 'connector', token: second })).toBeNull();
   await expect(f.service.renew(`Bearer ${await f.mint(crypto.randomUUID(), bundle.clientId)}`)).rejects.toMatchObject({ status: 403 });
@@ -163,7 +165,7 @@ test('version-1 credential migration preserves grants and sticky revocation', as
   f.authority.revoke('owner-credential'); const previous = f.catalog.get('owner-credential');
   f.authority.close(); f.catalog.close();
   const legacy = new Database(f.path);
-  legacy.run('DROP TABLE hosted_credentials'); legacy.run('DROP TABLE hosted_clients');
+  legacy.run('DROP TABLE bridge_members'); legacy.run('DROP TABLE hosted_credentials'); legacy.run('DROP TABLE hosted_clients');
   legacy.run('DROP TABLE enrollments'); legacy.run('PRAGMA user_version=1'); legacy.close();
   const upgraded = openCredentialStore(f.path); cleanup.push(() => upgraded.close());
   expect(upgraded.get('owner-credential')).toEqual(previous);

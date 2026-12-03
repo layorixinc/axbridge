@@ -122,3 +122,29 @@ test('fromPrincipal bindings resolve per authenticated principal and refuse unkn
     expect(bodies.length).toBe(2);
   } finally { await publication.close(); await app.stop(true); }
 });
+
+test('MCP calls that keep reporting progress run up to the total limit while silent calls end at the idle limit', async () => {
+  const handler = createMcpHandler(() => { const server = new McpServer({ name: 'slow', version: '1' });
+    server.registerTool('ticking', { description: 'Progress every 300 ms', inputSchema: z.object({ ms: z.number().int() }) }, async ({ ms }, context) => {
+      const token = context.mcpReq._meta?.progressToken; const started = Date.now();
+      while (Date.now() - started < ms) { await Bun.sleep(300); if (token !== undefined) await context.mcpReq.notify({ method: 'notifications/progress', params: { progressToken: token, progress: Date.now() - started } }); }
+      return { content: [{ type: 'text', text: 'done' }] }; });
+    server.registerTool('silent', { description: 'No progress', inputSchema: z.object({ ms: z.number().int() }) }, async ({ ms }) => { await Bun.sleep(ms); return { content: [{ type: 'text', text: 'late' }] }; });
+    return server; });
+  const app = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: request => handler.fetch(request) });
+  const lifetime = new AbortController();
+  const tools = await discoverTools(app.url.origin + '/', lifetime.signal);
+  const policy: Publication = { version: 1, mode: 'mcp', endpoint: app.url.origin + '/', allowWrites: true, tools: tools.map(tool => ({ name: tool.name, description: tool.description ?? tool.name, access: 'write', enabled: true,
+    inputSchema: PublicationSchema.shape.tools.element.shape.inputSchema.parse(tool.inputSchema), mapping: { kind: 'mcp', name: tool.name } })) };
+  const publication = await openPublication({ policy, signal: lifetime.signal, limits: { idleMs: 1500, totalMs: 6000 } });
+  const { client } = await connect(publication, true);
+  try {
+    const started = Date.now();
+    const ticking = await client.callTool({ name: 'ticking', arguments: { ms: 3500 } }, { timeout: 20000, resetTimeoutOnProgress: true });
+    expect(ticking.isError).toBeFalsy(); expect(Date.now() - started).toBeGreaterThanOrEqual(3400);
+    const silent = await client.callTool({ name: 'silent', arguments: { ms: 3000 } }, { timeout: 20000 });
+    expect(silent.isError).toBe(true);
+    const exhausted = await client.callTool({ name: 'ticking', arguments: { ms: 9000 } }, { timeout: 20000, resetTimeoutOnProgress: true });
+    expect(exhausted.isError).toBe(true);
+  } finally { await client.close(); await publication.close(); await handler.close(); await app.stop(true); }
+}, 40000);

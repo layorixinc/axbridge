@@ -130,8 +130,13 @@ async function httpCall(policy: Publication, tool: PublicationTool, args: Record
   } catch { if (signal.aborted) throw new Error('tool_call_cancelled'); return errorResult('upstream_request_failed'); }
 }
 
-export async function openPublication(options: { policy: Publication; bearerToken?: string; signal: AbortSignal }) {
+export interface PublicationLimits { idleMs: number; totalMs: number }
+/** Defaults sit inside the 120-second relay/gateway deadlines; progress resets the idle limit, never the total. */
+const DEFAULT_LIMITS: PublicationLimits = { idleMs: 30000, totalMs: 115000 };
+export async function openPublication(options: { policy: Publication; bearerToken?: string; signal: AbortSignal; limits?: PublicationLimits }) {
   const policy = parsePublication(structuredClone(options.policy)); credential(options.bearerToken);
+  const limits = options.limits ?? DEFAULT_LIMITS;
+  if (!Number.isInteger(limits.idleMs) || !Number.isInteger(limits.totalMs) || limits.idleMs < 100 || limits.totalMs < limits.idleMs || limits.totalMs > 115000) throw new Error('invalid_publication_limits');
   if (options.signal.aborted) throw new Error('publication_stopped');
   // Validate reviewed schemas before admitting any remote client or native binding.
   for (const tool of policy.tools) { fromJsonSchema(tool.inputSchema); if (tool.outputSchema) fromJsonSchema(tool.outputSchema); }
@@ -165,17 +170,18 @@ export async function openPublication(options: { policy: Publication; bearerToke
         ...(tool.outputSchema ? { outputSchema: fromJsonSchema(tool.outputSchema) } : {}), annotations: { readOnlyHint: tool.access === 'read' } },
       async (args, context) => {
         if (closed || !tool.enabled || (tool.access === 'write' && !policy.allowWrites)) return errorResult('tool_forbidden');
-        const callSignal = AbortSignal.any([signal, context.mcpReq.signal, AbortSignal.timeout(30000)]);
+        const callSignal = AbortSignal.any([signal, context.mcpReq.signal, AbortSignal.timeout(limits.totalMs)]);
         if (tool.mapping.kind === 'http') return httpCall(policy, tool, args, callSignal, options.bearerToken, principalOf(context.http?.authInfo));
         try {
           if (!upstream) return errorResult('upstream_unavailable');
           if (legacy) checkTools(policy, await listing(upstream.client, callSignal, options.bearerToken));
           const progressToken = context.mcpReq._meta?.progressToken;
-          const result = await upstream.client.callTool({ name: tool.mapping.name, arguments: args }, { signal: callSignal, timeout: 30000,
-            ...(progressToken === undefined ? {} : { onprogress: async progress => {
+          const result = await upstream.client.callTool({ name: tool.mapping.name, arguments: args }, { signal: callSignal, timeout: limits.idleMs, resetTimeoutOnProgress: true, maxTotalTimeout: limits.totalMs,
+            onprogress: async progress => {
+              if (progressToken === undefined) return;
               try { secretFree(progress, options.bearerToken); await context.mcpReq.notify({ method: 'notifications/progress', params: { ...progress, progressToken } }); }
               catch { /* Invalid progress cannot disclose upstream credentials. */ }
-            } }) });
+            } });
           secretFree(result, options.bearerToken); return result;
         } catch { if (callSignal.aborted) throw new Error('tool_call_cancelled'); return errorResult('upstream_call_failed_or_schema_changed'); }
       });
@@ -196,7 +202,7 @@ export async function openPublication(options: { policy: Publication; bearerToke
     if (request.headers.has('origin') && request.headers.get('origin') !== origin) return new Response(null, { status: 403 });
     if (closed || exchanges.size >= 16) return new Response(null, { status: closed ? 503 : 429 });
     const exchange = new AbortController(); exchanges.add(exchange);
-    const combined = AbortSignal.any([signal, request.signal, exchange.signal, AbortSignal.timeout(30000)]);
+    const combined = AbortSignal.any([signal, request.signal, exchange.signal, AbortSignal.timeout(limits.totalMs + 5000)]);
     const forwarded = new Request(request, { signal: combined });
     let response: Response;
     try {

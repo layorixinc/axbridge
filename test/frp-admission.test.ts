@@ -173,3 +173,25 @@ test('browser calls and mismatched callback versions/operations cannot authorize
   const wrong = await fetch(f.hook.url + '?version=0.1.0&op=NewProxy', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request) });
   expect((await wrong.json() as HookReply).reject).toBe(true);
 });
+
+test('a retiring proxy may heart-beat with its enrollment successor credential but not with another principal or an unrelated credential', async () => {
+  const f = await fixture();
+  const user = await f.login(); expect((await f.proxy(user)).reject).toBe(false);
+  const successor: CredentialLease = { ...f.a, credentialId: 'credential-a2', revoked: new AbortController().signal };
+  const unrelated: CredentialLease = { ...f.a, credentialId: 'credential-x', revoked: new AbortController().signal };
+  f.credentials.set('a2', successor); f.credentials.set('x', unrelated);
+  const ping = (token: string) => f.post('Ping', { user, run_id: user.run_id, privilege_key: token });
+  expect((await ping('a')).reject).toBe(false);
+  // Not yet announced as successor: denied, and the session survives the refused rotation.
+  expect((await ping('a2')).reject).toBe(true); expect((await ping('a')).reject).toBe(false);
+  f.reservations.set('alpha', { ...f.reservations.get('alpha')!, successorCredentialIds: ['credential-a2'] });
+  expect((await ping('a2')).reject).toBe(false);
+  expect((await ping('x')).reject).toBe(true);
+  expect((await ping('b')).reject).toBe(true);
+  // Predecessor credential expired during drain: its own heartbeat is refused, the successor's keeps the proxy alive, revocation still ends it.
+  (f.a as { expiresAt: number }).expiresAt = Date.now() - 1;
+  expect((await ping('a')).reject).toBe(true);
+  expect((await ping('a2')).reject).toBe(false);
+  f.reservationRevoked.abort();
+  expect((await ping('a2')).reject).toBe(true);
+});

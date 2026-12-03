@@ -12,6 +12,8 @@ export interface ConnectorSession {
   readonly closed: Promise<ConnectorFailure>;
   /** drainMs > 0 keeps serving in-flight relay requests (no new admissions arrive after promotion) until they end, the bound expires or the caller cancels. */
   stop(graceMs: number, drainMs?: number): Promise<void>;
+  /** While draining, the native process heart-beats with the newest enrollment credential (host admission is explicit per generation). */
+  adoptSuccessorToken(accessToken: string): Promise<void>;
 }
 
 /** Composition port only; no fake enrollment or process implementation is provided. */

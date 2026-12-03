@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { unlink } from 'node:fs/promises';
+import { rename, unlink } from 'node:fs/promises';
 import { timingSafeEqual } from 'node:crypto';
 import * as z from 'zod/v4';
 import type { ConnectorSession } from '../app/connector';
@@ -55,7 +55,8 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
   const relay = createBridgeProxy({ publicOrigin: configuration.hostOrigin, publicPath: '/mcp', upstream: target.href,
     maxConcurrent: 32, maxBodyBytes: 1_048_576, maxDurationMs: 120_000,
     authorize: async request => ({ credentialId: credential.credentialId, revoked: lifetime.signal,
-      expiresAt: Date.now() + Math.max(0, expiresAtMonotonicMs - performance.now()),
+      // The host gateway already admitted this exchange; credential expiry ends the session (after drain), not individual in-flight requests.
+      expiresAt: Date.now() + 120_000,
       // The only peer is the authenticated host gateway; its principal assertion is forwarded to the reviewed publication.
       ...(typeof request.headers['x-axbridge-principal'] === 'string' ? { principalId: request.headers['x-axbridge-principal'] } : {}) }),
     ...(options.publication ? { upstreamAuthorization: options.publication.authorization } : {}),
@@ -71,6 +72,11 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
     request.headers.host = new URL(configuration.hostOrigin).host;
     void relay.handle(request, response).catch(() => response.destroy());
   });
+  const adoptSuccessorToken = async (accessToken: string) => {
+    if (lifetime.signal.aborted) return;
+    // frpc re-reads the token file for every heartbeat; the newest token keeps frps from closing a draining proxy at an older token's expiry.
+    const staged = tokenFile + '.next'; await writePrivate(staged, new TextEncoder().encode(accessToken)); await rename(staged, tokenFile);
+  };
   const close = (reason: ConnectorFailure, graceMs = 1000, drainMs = 0): Promise<void> => {
     if (stopped) return stopped;
     stopped = (async () => {
@@ -139,7 +145,7 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
           error => { void close(connectorFailure(error, 'status')).catch(() => {}); }).finally(() => { checking = false; });
       }, 500); monitor.unref();
     }, () => {});
-    return { assignment, expiresAtMonotonicMs, ready, closed: closed.promise, stop };
+    return { assignment, expiresAtMonotonicMs, ready, closed: closed.promise, stop, adoptSuccessorToken };
   } catch (error) { await close(connectorFailure(error, 'native')); throw await closed.promise; }
 }
 

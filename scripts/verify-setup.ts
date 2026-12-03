@@ -46,7 +46,7 @@ try {
  const asset = async (name: 'frpc' | 'frps') => ({ path: join(assets, name + '.exe'), noticesPath: join(assets, 'LICENSE'), sha256: new Bun.CryptoHasher('sha256').update(await readFile(join(assets, name + '.exe'))).digest('hex') });
  const config: HostLaunchConfig = { role: 'host', stateDirectory: join(root, 'host'), development: true, publicOrigin: origin, listenPort: port, controlPort,
   forwardPorts: forwards, ownerBridgeIds: ['alpha','beta'], identity: { ownerEmail: 'guided-proof@axbridge.invalid', connectorTtlSeconds: 120, agentTtlSeconds: 120 },
-  limits: { maxConcurrent: 8, maxBodyBytes: 65536, maxDurationMs: 30000 }, asset: await asset('frps') };
+  limits: { maxConcurrent: 8, maxBodyBytes: 65536, maxDurationMs: 120000 }, asset: await asset('frps') };
  await launchHost(config, { passphrase: secrets.passphrase, confirmPassphrase: secrets.passphrase, ownerPassword: secrets.ownerPassword }, true, controller.signal);
  host = launchHost(config, { passphrase: secrets.passphrase }, false, controller.signal); void host.catch(() => controller.abort());
  await until(async () => { try { return (await fetch(origin + '/auth/.well-known/openid-configuration')).ok; } catch { return false; } }, controller.signal, 90000);

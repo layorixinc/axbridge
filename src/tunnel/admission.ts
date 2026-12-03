@@ -6,6 +6,8 @@ import type { FrpAdmission } from './contracts';
 export interface FrpReservation {
   readonly assignment: BindingAssignment;
   readonly credentialId: string;
+  /** After promotion: successor credentials of the same connector may keep the retiring proxy's heartbeats alive while it drains. */
+  readonly successorCredentialIds?: readonly string[];
   readonly invalidated: AbortSignal;
 }
 
@@ -34,7 +36,7 @@ export function createFrpAdmission(dependencies: { bridges: BridgeCatalog; reser
       if (!registration || !reservation || reservation.invalidated.aborted
           || registration.desiredState !== 'published' || registration.ownerId !== credential.principal.id
           || registration.connectorId !== claim.connectorId || registration.revision !== claim.bridgeRevision
-          || reservation.credentialId !== credential.credentialId) return false;
+          || (reservation.credentialId !== credential.credentialId && !reservation.successorCredentialIds?.includes(credential.credentialId))) return false;
       const assigned = reservation.assignment;
       return assigned.bridgeId === claim.bridgeId && assigned.connectorId === claim.connectorId
         && assigned.bridgeRevision === claim.bridgeRevision && assigned.generation === claim.generation

@@ -14,6 +14,7 @@ function fixture() {
       assignment: { bridgeId: 'alpha', connectorId: 'connector', generation, bridgeRevision: 1, forwardPort: 12345 },
       ready: Promise.resolve(), closed: closed.promise, expiresAtMonotonicMs: performance.now() + 60_000,
       async stop() { active.delete(generation); closed.resolve(new ConnectorFailure('stopped', 'shutdown')); },
+      async adoptSuccessorToken() {},
     };
     return { result, lose(reason: ConnectorFailure) { active.delete(generation); closed.resolve(reason); } };
   }

@@ -19,6 +19,7 @@ export interface NativeHostOptions {
   /** Explicit isolated-fixture exception only. Production issuer and published control URL require HTTPS. */
   allowLoopbackHttp?: boolean;
   signal: AbortSignal;
+  report?(event: 'binding_invalidated' | 'binding_withdrawn' | 'heartbeat_denied', fields: Record<string, string | number>): void;
 }
 export async function startNativeHost(options: NativeHostOptions) {
   const issuer = new URL(options.issuer);
@@ -37,7 +38,7 @@ export async function startNativeHost(options: NativeHostOptions) {
   const lifetime = new AbortController();
   const bindings = createBindings({ bridges: options.bridges, ports: options.forwardPorts,
     nextGeneration: () => state.query<{ value: number }, []>('UPDATE generation SET value=value+1 WHERE id=1 RETURNING value').get()!.value,
-    withdrawalTimeoutMs: 15_000, portClosed,
+    withdrawalTimeoutMs: 15_000, retireGraceMs: 130_000, portClosed, report: options.report,
     async nativeOnline(a) {
       const value = await boundedJson(await fetch(`http://127.0.0.1:${adminPort}/api/proxy/tcp/${frpProxyName(a.bridgeId, a.generation)}`, { headers: { authorization: adminAuthorization }, signal: AbortSignal.timeout(1000), redirect: 'error' }));
       return z.object({ name: z.string(), status: z.literal('online'), conf: z.object({ remotePort: z.number() }) }).safeParse(value).success
@@ -72,7 +73,7 @@ export async function startNativeHost(options: NativeHostOptions) {
   try {
     options.signal.throwIfAborted();
     options.signal.addEventListener('abort', aborted, { once: true });
-    hook = startFrpHookServer({ port: 0, credentials: options.credentials, admission: createFrpAdmission({ bridges: options.bridges, reservations: bindings.reservations }), maxSessions: options.forwardPorts.length * 2, maxProxiesPerSession: 1, requestTimeoutMs: 1500 });
+    hook = startFrpHookServer({ port: 0, credentials: options.credentials, admission: createFrpAdmission({ bridges: options.bridges, reservations: bindings.reservations }), maxSessions: options.forwardPorts.length * 2, maxProxiesPerSession: 1, requestTimeoutMs: 1500, report: options.report });
     const hookUrl = new URL(hook.url);
     await writePrivate(configuration, new TextEncoder().encode(JSON.stringify({ bindAddr: '127.0.0.1', bindPort: options.controlPort,
       proxyBindAddr: '127.0.0.1', transport: { tls: { force: false }, heartbeatTimeout: 5 }, userConnTimeout: 1, maxPortsPerClient: 1,

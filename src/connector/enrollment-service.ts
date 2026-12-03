@@ -123,7 +123,7 @@ export function createEnrollmentService(options: {
       const op = enrollments.get(id); if (!op) throw new EnrollmentError(404, 'enrollment_not_found');
       await manage(authorization, op.bridgeId);
       const revoked = enrollments.revoke(id);
-      for (const credentialId of [revoked.definition?.credentialId, revoked.retiringCredentialId]) if (credentialId && catalog.get(credentialId)) authority.revoke(credentialId);
+      for (const credentialId of [revoked.definition?.credentialId, ...revoked.retiringCredentialIds]) if (credentialId && catalog.get(credentialId)) authority.revoke(credentialId);
       return { version: 1 as const, revoked: true as const, ...await cleanup(id) };
     },
     async abandon(authorization: string) {
@@ -131,7 +131,7 @@ export function createEnrollmentService(options: {
       if (!lease) throw new EnrollmentError(401, 'connector_authentication_required');
       const op = enrollments.byCredential(lease.credentialId); if (!op) throw new EnrollmentError(403, 'connector_registration_missing');
       const revoked = enrollments.revoke(op.operationId);
-      for (const credentialId of [revoked.definition?.credentialId, revoked.retiringCredentialId]) if (credentialId && catalog.get(credentialId)) authority.revoke(credentialId);
+      for (const credentialId of [revoked.definition?.credentialId, ...revoked.retiringCredentialIds]) if (credentialId && catalog.get(credentialId)) authority.revoke(credentialId);
       return { version: 1 as const, revoked: true as const, ...await cleanup(op.operationId) };
     },
     async renew(authorization: string) {

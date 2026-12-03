@@ -88,15 +88,15 @@ export function createCredentialAuthority(options: CredentialAuthorityOptions): 
     for (const controller of group.values()) controller.abort();
   }
   function invalidateAll() { for (const credentialId of groups.keys()) invalidate(credentialId); }
+  /** Expiry is a time fact every consumer checks itself (some grant retiring bindings a bounded grace); only revocation or loss of the record aborts a lease. */
+  const EXPIRED_RETENTION_MS = 5 * 60_000;
   function recheck() {
     try {
       const now = Date.now();
       for (const [credentialId, group] of groups) {
         const record = options.store.get(credentialId);
-        if (!record || record.revokedAt !== null || record.expiresAt <= now) { invalidate(credentialId); continue; }
-        for (const [expiresAt, controller] of group) if (expiresAt <= now) {
-          group.delete(expiresAt); leaseCount--; controller.abort();
-        }
+        if (!record || record.revokedAt !== null) { invalidate(credentialId); continue; }
+        for (const [expiresAt] of group) if (expiresAt + EXPIRED_RETENTION_MS <= now) { group.delete(expiresAt); leaseCount--; }
         if (!group.size) groups.delete(credentialId);
       }
     } catch (error) { invalidateAll(); throw error; }
@@ -143,7 +143,7 @@ export function createCredentialAuthority(options: CredentialAuthorityOptions): 
         const audience = claims.aud;
         if (record.audience !== audience) return null;
         const expiresAt = Math.min(record.expiresAt, claims.exp * 1000), now = Date.now();
-        if (!Number.isSafeInteger(expiresAt) || expiresAt <= now) { invalidate(record.credentialId); return null; }
+        if (!Number.isSafeInteger(expiresAt) || expiresAt <= now) return null;
         const scopes = new Set(claims.scope.split(/\s+/));
         const capabilities = record.capabilities.filter(capability => scopes.has(capability));
         if (!capabilities.length) return null;

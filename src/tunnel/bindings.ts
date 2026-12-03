@@ -8,6 +8,10 @@ export interface BindingTicket { readonly assignment: BindingAssignment; readonl
 interface Entry {
   assignment: BindingAssignment; credential: CredentialLease; invalid: AbortController;
   secret: string; lease: BindingLease | null; timer: Timer; release?: Promise<void>;
+  /** Set at promotion: the predecessor may finish in-flight work until this monotonic time (credential expiry plus retire grace). */
+  retireUntil?: number;
+  /** Successor credentials admitted for this entry's heartbeats while it retires (newest last). */
+  successorCredentialIds?: string[];
 }
 export interface BindingLifecycle extends BindingController {
   readonly reservations: FrpReservations;
@@ -25,28 +29,44 @@ export function createBindings(options: {
   portClosed(port: number): Promise<boolean>;
   probe(ticket: BindingTicket): Promise<boolean>;
   withdrawalTimeoutMs: number;
+  /** How long a promoted-away predecessor may keep serving after its credential expiry (drain bound). Revocation still ends it immediately. */
+  retireGraceMs?: number;
+  /** Bounded operational diagnostics: generation and reason only, no secrets. */
+  report?(event: 'binding_invalidated' | 'binding_withdrawn', fields: { bridgeId: string; generation: number; reason: string }): void;
 }): BindingLifecycle {
   if (!options.ports.length || options.ports.length > 1024 || new Set(options.ports).size !== options.ports.length
       || options.ports.some(p => !Number.isInteger(p) || p < 1024 || p > 65535)
-      || !Number.isSafeInteger(options.withdrawalTimeoutMs) || options.withdrawalTimeoutMs < 1) throw new TypeError('Invalid binding limits');
+      || !Number.isSafeInteger(options.withdrawalTimeoutMs) || options.withdrawalTimeoutMs < 1
+      || (options.retireGraceMs !== undefined && (!Number.isSafeInteger(options.retireGraceMs) || options.retireGraceMs < 0 || options.retireGraceMs > 300_000))) throw new TypeError('Invalid binding limits');
   /** active: routed lease per bridge. successors: one pending replacement per bridge. retiring: promoted-away predecessors still serving. */
   const entries = new Map<string, Entry>(), successors = new Map<string, Entry>(), retiring = new Set<Entry>(), busy = new Set<number>();
   let ended = false, allocating = false;
   const valid = (entry: Entry) => {
     const { assignment: a, credential: c } = entry, b = options.bridges.get(a.bridgeId);
-    const allowed = !ended && !entry.invalid.signal.aborted && !c.revoked.aborted && c.expiresAt > Date.now()
+    const alive = c.expiresAt > Date.now() || (entry.retireUntil !== undefined && performance.now() < entry.retireUntil);
+    const allowed = !ended && !entry.invalid.signal.aborted && !c.revoked.aborted && alive
       && c.use === 'connector' && c.capabilities.includes('connector:connect') && c.bridgeIds.includes(a.bridgeId)
       && b?.desiredState === 'published' && b.ownerId === c.principal.id && b.connectorId === a.connectorId && b.revision === a.bridgeRevision;
     if (!allowed) entry.invalid.abort();
     return allowed;
   };
   const all = function* () { yield* entries.values(); yield* successors.values(); yield* retiring; };
+  const reported = new WeakSet<Entry>();
+  const reasonFor = (e: Entry) => {
+    const { credential: c, assignment: a } = e, b = options.bridges.get(a.bridgeId);
+    if (ended) return 'host_closing';
+    if (c.revoked.aborted) return 'credential_revoked';
+    if (c.expiresAt <= Date.now() && !(e.retireUntil !== undefined && performance.now() < e.retireUntil)) return e.retireUntil === undefined ? 'credential_expired' : 'retire_grace_exhausted';
+    if (!b || b.desiredState !== 'published') return 'bridge_unpublished';
+    if (b.ownerId !== c.principal.id || b.connectorId !== a.connectorId || b.revision !== a.bridgeRevision) return 'registration_changed';
+    return e.invalid.signal.aborted ? 'invalidated' : 'unknown';
+  };
   const entryFor = (a: BindingAssignment) => { for (const e of all()) if (equal(e.assignment, a)) return e; return null; };
   const revoke = (e: Entry) => { e.invalid.abort(); };
   return {
     reservations: { get(id, generation) {
       const e = generation === undefined ? entries.get(id) : [...all()].find(x => x.assignment.bridgeId === id && x.assignment.generation === generation);
-      return e && valid(e) ? { assignment: e.assignment, credentialId: e.credential.credentialId, invalidated: e.invalid.signal } : null;
+      return e && valid(e) ? { assignment: e.assignment, credentialId: e.credential.credentialId, ...(e.successorCredentialIds ? { successorCredentialIds: [...e.successorCredentialIds] } : {}), invalidated: e.invalid.signal } : null;
     } },
     get(id) { const e = entries.get(id); return e && valid(e) ? e.lease : null; },
     ticket(a, id) { const e = entryFor(a); return e && e.credential.credentialId === id && valid(e) ? { assignment: e.assignment, secret: e.secret } : null; },
@@ -95,7 +115,13 @@ export function createBindings(options: {
           // Promotion: route new requests to the successor; the predecessor keeps serving until withdrawn or invalidated.
           const predecessor = entries.get(a.bridgeId);
           successors.delete(a.bridgeId); entries.set(a.bridgeId, e);
-          if (predecessor) retiring.add(predecessor);
+          for (const old of retiring) if (old.assignment.bridgeId === a.bridgeId) (old.successorCredentialIds ??= []).push(e.credential.credentialId);
+          if (predecessor) {
+            predecessor.retireUntil = performance.now() + Math.max(0, predecessor.credential.expiresAt - Date.now()) + (options.retireGraceMs ?? 0);
+            (predecessor.successorCredentialIds ??= []).push(e.credential.credentialId); retiring.add(predecessor);
+            clearTimeout(predecessor.timer);
+            predecessor.timer = setTimeout(() => revoke(predecessor), Math.min(2_147_483_647, Math.max(0, predecessor.credential.expiresAt - Date.now()) + (options.retireGraceMs ?? 0))); predecessor.timer.unref();
+          }
         }
         return true;
       } catch { return false; }
@@ -122,8 +148,8 @@ export function createBindings(options: {
     invalidateAll() { ended = true; for (const e of all()) revoke(e); },
     async sweep() {
       for (const e of [...all()]) {
-        if (!valid(e)) { void this.withdraw(e.assignment).catch(() => {}); continue; }
-        if (e.lease && !await this.confirm(e.assignment)) revoke(e);
+        if (!valid(e)) { if (!reported.has(e)) { reported.add(e); options.report?.('binding_withdrawn', { bridgeId: e.assignment.bridgeId, generation: e.assignment.generation, reason: reasonFor(e) }); } void this.withdraw(e.assignment).catch(() => {}); continue; }
+        if (e.lease && !await this.confirm(e.assignment)) { options.report?.('binding_invalidated', { bridgeId: e.assignment.bridgeId, generation: e.assignment.generation, reason: 'confirm_failed' }); revoke(e); }
       }
     },
   };

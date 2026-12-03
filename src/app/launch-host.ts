@@ -41,7 +41,8 @@ export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket
     signal.throwIfAborted();
     const native = await startNativeHost({ directory: join(state, 'native-owned'), assets, supervisor: createProcessSupervisor(), bridges: hosts.bridges,
       credentials: authority, issuer: embedded.identity.issuer, audience: embedded.connectorResource, controlPort: config.controlPort,
-      forwardPorts: config.forwardPorts, allowLoopbackHttp: config.development, signal }); resources.push(() => native.close());
+      forwardPorts: config.forwardPorts, allowLoopbackHttp: config.development, signal,
+      report: (event, fields) => status(event, { role: 'host', ...fields }) }); resources.push(() => native.close());
     const publication = createPublicationService({ bridges: hosts.bridges, operations: hosts.publications, bindings: native.bindings, credentials: authority }); resources.push(() => publication.close());
     const management = createPublicationServer({ service: publication, publicOrigin: config.publicOrigin, allowLoopbackHttp: config.development }); resources.push(() => management.close());
     const enrollmentService = createEnrollmentService({ catalog: credentials, enrollments: credentials.enrollments,

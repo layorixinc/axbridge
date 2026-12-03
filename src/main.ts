@@ -18,8 +18,10 @@ async function run(args: string[]) {
     process.stdout.write((embeddedRelease ? 'axbridge standalone CLI (Windows x64)\n' : 'axbridge development CLI (Bun, Windows)\n') +
       '  setup [--directory <private-path>] [--no-open] (default when no arguments)\n' +
       '  host|connector --config <private-json-path> [--init] [--secrets-stdin]\n' +
+      '  host --config <path> --protect-unlock | --install-service | --uninstall-service | --service\n' +
       'Secrets: hidden terminal input or one bounded JSON line on explicitly selected stdin.\n' +
       'Host --init initializes only; connector --init enrolls and connects.\n' +
+      '--protect-unlock stores the vault passphrase machine-bound (DPAPI) for --service; --install-service registers an AtStartup Scheduled Task (S4U, restart on failure).\n' +
       'Normal launch opens initialized state. Enter q or use Ctrl+C to stop.\n');
     if (embeddedRelease) process.stdout.write('  --version | --licenses\nNative engines and vault worker are embedded. Omit asset from configuration.\n');
     return;
@@ -28,6 +30,10 @@ async function run(args: string[]) {
   if (args.length === 0 || args[0] === 'setup') { const { launchSetup } = await import('./setup/launch'); await launchSetup(args); return; }
   const command = parseCommandLine(args), config = await readLaunchConfig(command.configPath);
   if (config.role !== command.role) throw new Error('Configuration role mismatch');
+  if (config.role === 'host' && (command.service || command.serviceChild || command.protectUnlock || command.installService || command.uninstallService)) {
+    const { runHostServiceCommand } = await import('./app/service-launch');
+    await runHostServiceCommand(command, config); return;
+  }
   const secrets = await readSecrets(command, config.role === 'connector' ? config.localEndpoint : undefined);
   const controller = new AbortController(), dispose = shutdownInput(controller);
   try {
@@ -37,4 +43,4 @@ async function run(args: string[]) {
   } finally { dispose(); }
 }
 try { await run(process.argv.slice(2)); process.exit(0); }
-catch { status('failed', { code: 'launch_failed' }); process.exit(1); }
+catch (error) { status('failed', { code: 'launch_failed', reason: error instanceof Error ? error.message.slice(0, 200) : 'unknown' }); process.exit(1); }
