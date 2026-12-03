@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import * as z from 'zod/v4';
 import { PublicationSchema } from '../mcp/publication';
 import { endpointSchema, identifier, jsonSafe } from '../mcp/policy';
+import { canvasSessionSchema } from '../adapters/axcanvas';
 import { isPublicOrigin } from '../config/endpoints';
 import { SetupError, type SetupBackend } from './contracts';
 import { setupHtml, setupJs, setupCss } from './ui';
@@ -12,6 +13,7 @@ const origin = z.string().max(2048).refine(isPublicOrigin);
 const consent = z.literal(true), id = z.object({ id: z.uuid() }).strict();
 const schemas = {
   discover: z.object({ endpoint: endpointSchema, bearerToken: bearer.optional(), consent, profileId: z.uuid().optional() }).strict(),
+  adapt: z.object({ adapter: z.literal('axcanvas'), origin: z.string().max(2048), sessionId: canvasSessionSchema, allowWrites: z.boolean(), consent }).strict(),
   create: z.object({ displayName: z.string().trim().min(1).max(100), hostOrigin: origin, tunnelOrigin: origin, publication: PublicationSchema,
     passphrase: secret, confirmPassphrase: secret, enrollmentToken: z.string().regex(/^axenr1_[A-Za-z0-9_-]{43}$/),
     upstreamBearerToken: bearer.optional(), consent }).strict().refine(value => value.passphrase === value.confirmPassphrase),
@@ -83,7 +85,7 @@ export async function startSetupServer(options: { backend: SetupBackend; signal:
       if (url.pathname === '/api/profiles' && request.method === 'GET') return response({ profiles: await options.backend.list() });
       if (request.method !== 'POST') return response({ code: 'method_not_allowed' }, 405);
       if (request.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/json') return response({ code: 'invalid_content_type' }, 415);
-      const key = url.pathname === '/api/discover' ? 'discover' : url.pathname === '/api/test' ? 'test' : url.pathname.slice('/api/profiles/'.length);
+      const key = url.pathname === '/api/discover' ? 'discover' : url.pathname === '/api/test' ? 'test' : url.pathname === '/api/adapt' ? 'adapt' : url.pathname.slice('/api/profiles/'.length);
       if (!(key in schemas) || (url.pathname !== '/api/' + key && url.pathname !== '/api/profiles/' + key)) return response({ code: 'not_found' }, 404);
       let value: unknown;
       try { value = JSON.parse(await bodyText(request)); } catch (error) { if (error instanceof SetupError) throw error; throw new SetupError(400, 'invalid_request'); }
@@ -91,6 +93,7 @@ export async function startSetupServer(options: { backend: SetupBackend; signal:
       // Keep parsing and backend dispatch coupled so unknown methods cannot become arbitrary property calls.
       switch (key) {
         case 'discover': return response({ tools: await options.backend.discover(schemas.discover.parse(value), signal) });
+        case 'adapt': return response({ publication: await options.backend.adapt(schemas.adapt.parse(value), signal) });
         case 'create': return response({ profile: await options.backend.create(schemas.create.parse(value), signal) });
         case 'unlock': return response({ profile: await options.backend.unlock(schemas.unlock.parse(value), signal) });
         case 'update': return response({ profile: await options.backend.update(schemas.update.parse(value), signal) });

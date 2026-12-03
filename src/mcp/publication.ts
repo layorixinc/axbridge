@@ -111,12 +111,13 @@ async function httpCall(policy: Publication, tool: PublicationTool, args: Record
   try {
     const response = await fetch(request.target, { method: request.method, body: request.body, redirect: 'error', proxy: false, signal,
       headers: { accept: 'application/json, text/plain', ...(request.body ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: 'Bearer ' + token } : {}) } });
-    if (!response.ok) { await response.body?.cancel(); return errorResult('upstream_http_' + response.status); }
     const text = await limitedText(response);
     let value: unknown = text;
     if (response.headers.get('content-type')?.split(';')[0]?.trim() === 'application/json') value = JSON.parse(text);
     if (!jsonSafe(value)) return errorResult('upstream_result_rejected');
-    const result: CallToolResult = { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }], structuredContent: value };
+    const result: CallToolResult = { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }], structuredContent: value,
+      ...(response.ok ? {} : { isError: true }) };
+    if (!response.ok && typeof value === 'string') return errorResult('upstream_http_' + response.status);
     secretFree(result, token); return result;
   } catch { if (signal.aborted) throw new Error('tool_call_cancelled'); return errorResult('upstream_request_failed'); }
 }

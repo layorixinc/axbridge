@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { readdir } from 'node:fs/promises';
 import { openSetupRepository, type ProfileHandle } from './repository';
 import { SetupError, type SetupBackend, type SetupProfile } from './contracts';
+import { buildAxcanvasPublication } from '../adapters/axcanvas';
 import { discoverTools, openPublication, testPublication } from '../mcp/publication';
 import { createConnectorStore } from '../storage/connector-store';
 import { enrollConnector, renewConnector, ConnectorEnrollmentError } from '../connector/client';
@@ -56,6 +57,13 @@ export async function createSetupBackend(options: { directory: string; signal: A
   discover: (input, signal) => {
    if (!input.consent) return Promise.reject(new SetupError(403, 'destination_consent_required'));
    return scoped(input.profileId, input.endpoint, input.bearerToken, signal, (signal, bearer) => discoverTools(input.endpoint, signal, bearer));
+  },
+  adapt: (input, signal) => {
+   if (!input.consent) return Promise.reject(new SetupError(403, 'destination_consent_required'));
+   return scoped(undefined, input.origin + '/api', undefined, signal, async signal => {
+    try { return await buildAxcanvasPublication({ origin: input.origin, sessionId: input.sessionId, allowWrites: input.allowWrites, signal }); }
+    catch (e) { const code = e instanceof Error && /^canvas_[a-z_]+$/.test(e.message) ? e.message : 'canvas_adapter_failed'; throw new SetupError(code === 'canvas_session_not_found' ? 404 : 400, code); }
+   });
   },
   create: (input, signal) => locked(async () => {
    if (!input.consent || input.passphrase !== input.confirmPassphrase) throw new SetupError(400, 'invalid_consent_or_passphrase');

@@ -7,7 +7,7 @@ export function jsonSafe(value: unknown, schema = false): boolean {
   const pending: Array<{ value: unknown; depth: number }> = [{ value, depth: 0 }], seen = new Set<object>();
   let count = 0;
   while (pending.length) {
-    const item = pending.pop()!; if (++count > 4096 || item.depth > 16) return false;
+    const item = pending.pop()!; if (++count > 4096 || item.depth > 24) return false;
     const current = item.value;
     if (current === null || typeof current === 'boolean' || typeof current === 'string') continue;
     if (typeof current === 'number') { if (!Number.isFinite(current)) return false; continue; }
