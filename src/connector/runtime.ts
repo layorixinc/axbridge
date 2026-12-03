@@ -18,6 +18,8 @@ export interface NativeConnectorOptions {
   store: ConnectorStore; assets: NativeAssets; supervisor: ProcessSupervisor; directory: string;
   /** Trusted composition inputs, never destinations selected by remote callers. */
   controlOrigin: string; tunnelOrigin: string; allowLoopbackHttp?: boolean; signal: AbortSignal;
+  /** Composition-owned reviewed adapter; never a wire destination or persisted consent replacement. */
+  publication?: { endpoint: string; authorization: string };
 }
 function origin(value: string, allow: boolean) {
   const url = new URL(value);
@@ -46,11 +48,15 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
   let native: ManagedProcess | undefined, stopped: Promise<void> | undefined, monitor: Timer | undefined, checking = false;
   const closed = Promise.withResolvers<ConnectorFailure>();
   const tokenFile = join(directory, `frpc-${crypto.randomUUID()}.jwt`), configFile = join(directory, `frpc-${crypto.randomUUID()}.json`);
-  const target = new URL(configuration.localEndpoint); if (target.hostname === 'localhost') target.hostname = '127.0.0.1';
+  const target = new URL(options.publication?.endpoint ?? configuration.localEndpoint); if (target.hostname === 'localhost') target.hostname = '127.0.0.1';
+  if (options.publication && (!['127.0.0.1', '[::1]'].includes(target.hostname) || target.protocol !== 'http:'
+    || !target.port || target.username || target.password || target.search || target.hash || !/^Bearer [A-Za-z0-9_-]+$/.test(options.publication.authorization)))
+    throw new ConnectorFailure('operation_failed', 'native');
   const relay = createBridgeProxy({ publicOrigin: configuration.hostOrigin, publicPath: '/mcp', upstream: target.href,
     maxConcurrent: 32, maxBodyBytes: 1_048_576, maxDurationMs: 120_000,
     authorize: async () => ({ credentialId: credential.credentialId, revoked: lifetime.signal,
       expiresAt: Date.now() + Math.max(0, expiresAtMonotonicMs - performance.now()) }),
+    ...(options.publication ? { upstreamAuthorization: options.publication.authorization } : {}),
   });
   const authorized = (value: string | undefined) => {
     const expected = Buffer.from(`Bearer ${ticket.secret}`), actual = Buffer.from(value ?? '');

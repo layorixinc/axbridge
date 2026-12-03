@@ -16,6 +16,7 @@ async function run(args: string[]) {
   }
   if (args.length === 1 && args[0] === '--help') {
     process.stdout.write((embeddedRelease ? 'axbridge standalone CLI (Windows x64)\n' : 'axbridge development CLI (Bun, Windows)\n') +
+      '  setup [--directory <private-path>] [--no-open] (default when no arguments)\n' +
       '  host|connector --config <private-json-path> [--init] [--secrets-stdin]\n' +
       'Secrets: hidden terminal input or one bounded JSON line on explicitly selected stdin.\n' +
       'Host --init initializes only; connector --init enrolls and connects.\n' +
@@ -24,6 +25,7 @@ async function run(args: string[]) {
     return;
   }
   if (process.platform !== 'win32') throw new Error('Launcher forced-parent cleanup requires supported Windows runtime');
+  if (args.length === 0 || args[0] === 'setup') { const { launchSetup } = await import('./setup/launch'); await launchSetup(args); return; }
   const command = parseCommandLine(args), config = await readLaunchConfig(command.configPath);
   if (config.role !== command.role) throw new Error('Configuration role mismatch');
   const secrets = await readSecrets(command, config.role === 'connector' ? config.localEndpoint : undefined);

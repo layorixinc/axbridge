@@ -1,0 +1,103 @@
+import { expect, test } from 'bun:test';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
+import * as z from 'zod/v4';
+import { PublicationSchema, discoverTools, openPublication, testPublication, type Publication } from '../src/mcp/publication';
+
+const inputSchema = { type: 'object', properties: { id: { type: 'string', minLength: 1 } }, required: ['id'], additionalProperties: false };
+function httpPolicy(endpoint: string): Publication {
+  return { version: 1, mode: 'http', endpoint, allowWrites: false, tools: [
+    { name: 'read', description: 'Read one item', access: 'read', enabled: true, inputSchema,
+      mapping: { kind: 'http', method: 'GET', path: '/items/{id}', pathParams: { id: 'id' }, query: { view: { literal: 'summary' } }, body: {} } },
+    { name: 'write', description: 'Write one item', access: 'write', enabled: true, inputSchema,
+      mapping: { kind: 'http', method: 'POST', path: '/items', pathParams: {}, query: {}, body: { id: { argument: 'id' }, kind: { literal: 'reviewed' } } } },
+    { name: 'hidden', description: 'Not published', access: 'read', enabled: false, inputSchema,
+      mapping: { kind: 'http', method: 'GET', path: '/hidden', pathParams: {}, query: {}, body: {} } },
+  ] };
+}
+async function connect(publication: Awaited<ReturnType<typeof openPublication>>, legacy = false) {
+  const client = new Client({ name: 'publication-test', version: '1' }, { versionNegotiation: { mode: legacy ? 'legacy' : 'auto' } });
+  const transport = new StreamableHTTPClientTransport(new URL(publication.endpoint), { requestInit: { headers: { authorization: publication.authorization } } });
+  await client.connect(transport);
+  return { client, transport };
+}
+
+test('configured discovery hides unselected/write-denied functions and direct calls cannot bypass policy', async () => {
+  let writes = 0; const paths: string[] = [];
+  const app = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: request => {
+    paths.push(new URL(request.url).pathname); if (request.method === 'POST') writes++;
+    return Response.json({ item: 'found' });
+  } });
+  const lifetime = new AbortController(), publication = await openPublication({ policy: httpPolicy(app.url.origin + '/api'), signal: lifetime.signal });
+  const { client, transport } = await connect(publication, true);
+  try {
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['read']);
+    expect((await client.callTool({ name: 'read', arguments: {} })).isError).toBe(true);
+    expect(paths).toEqual([]);
+    const result = await client.callTool({ name: 'read', arguments: { id: 'abc' } });
+    expect(result.structuredContent).toEqual({ item: 'found' });
+    expect(paths).toEqual(['/api/items/abc']);
+    for (const name of ['write', 'hidden']) {
+      const response = await fetch(publication.endpoint, { method: 'POST', headers: { authorization: publication.authorization,
+        'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': client.getNegotiatedProtocolVersion()!,
+        ...(transport.sessionId ? { 'mcp-session-id': transport.sessionId } : {}) },
+        body: JSON.stringify({ jsonrpc: '2.0', id: crypto.randomUUID(), method: 'tools/call', params: { name, arguments: { id: 'abc' } } }) });
+      expect(await response.text()).toMatch(/error|not found|not allowed/i);
+    }
+    expect(writes).toBe(0); expect(paths).toEqual(['/api/items/abc']);
+    expect((await fetch(publication.endpoint)).status).toBe(401);
+  } finally { await client.close(); await publication.close(); await app.stop(true); }
+});
+
+test('explicit HTTP mapping performs one confirmed write and refuses redirect/path escape before mutation', async () => {
+  const received: unknown[] = []; let escaped = 0;
+  const app = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
+    if (new URL(request.url).pathname === '/api/items') { received.push(await request.json()); return Response.json({ committed: true }); }
+    escaped++; return Response.redirect('http://127.0.0.1:1/private', 307);
+  } });
+  const policy = httpPolicy(app.url.origin + '/api'); policy.allowWrites = true;
+  try {
+    await expect(testPublication({ policy, name: 'write', args: { id: 'x' }, confirmWrite: false, signal: new AbortController().signal })).rejects.toThrow();
+    expect(received).toEqual([]);
+    const result = await testPublication({ policy, name: 'write', args: { id: 'x' }, confirmWrite: true, signal: new AbortController().signal });
+    expect(result.structuredContent).toEqual({ committed: true });
+    expect(received).toEqual([{ id: 'x', kind: 'reviewed' }]);
+    await expect(testPublication({ policy, name: 'read', args: { id: '..' }, confirmWrite: false, signal: new AbortController().signal })).rejects.toThrow();
+    expect(escaped).toBe(0);
+    const rejected = await testPublication({ policy, name: 'read', args: { id: 'redirect' }, confirmWrite: false, signal: new AbortController().signal });
+    expect(rejected.isError).toBe(true); expect(escaped).toBe(1); expect(received).toHaveLength(1);
+    for (const endpoint of ['http://example.com:5555/api', 'http://127.0.0.2:5555/api', app.url.origin + '/api?url=http://private/'])
+      expect(PublicationSchema.safeParse({ ...policy, endpoint }).success).toBe(false);
+    for (const path of ['/../private', '/%2e%2e/private', '//elsewhere/private', 'http://elsewhere/']) {
+      const tool = { ...policy.tools[0]!, mapping: { ...policy.tools[0]!.mapping, path } };
+      expect(PublicationSchema.safeParse({ ...policy, tools: [tool] }).success).toBe(false);
+    }
+  } finally { await app.stop(true); }
+});
+
+test('MCP discovery is read-only; the reviewed schema is enforced and upstream drift fails closed', async () => {
+  let writes = 0, changed = false;
+  const handler = createMcpHandler(() => {
+    const server = new McpServer({ name: 'upstream', version: '1' });
+    server.registerTool('lookup', { description: 'Lookup', inputSchema: z.object(changed ? { different: z.string() } : { id: z.string() }) },
+      async args => ({ content: [{ type: 'text', text: JSON.stringify(args) }], structuredContent: args }));
+    server.registerTool('mutate', { inputSchema: z.object({}) }, async () => { writes++; return { content: [{ type: 'text', text: 'committed' }] }; });
+    return server;
+  });
+  const app = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: request => handler.fetch(request) });
+  try {
+    const tools = await discoverTools(app.url.origin + '/mcp', new AbortController().signal);
+    expect(tools.map(tool => tool.name).sort()).toEqual(['lookup', 'mutate']); expect(writes).toBe(0);
+    const upstream = tools.find(tool => tool.name === 'lookup')!;
+    const policy: Publication = { version: 1, mode: 'mcp', endpoint: app.url.origin + '/mcp', allowWrites: false,
+      tools: [{ name: 'reviewed_lookup', description: upstream.description ?? 'Lookup', access: 'read', enabled: true,
+        inputSchema: PublicationSchema.shape.tools.element.shape.inputSchema.parse(upstream.inputSchema), mapping: { kind: 'mcp', name: 'lookup' } }] };
+    const publication = await openPublication({ policy, signal: new AbortController().signal });
+    const { client } = await connect(publication);
+    try { expect((await client.callTool({ name: 'reviewed_lookup', arguments: { id: 'stable' } })).structuredContent).toEqual({ id: 'stable' }); }
+    finally { await client.close(); await publication.close(); }
+    changed = true;
+    await expect(openPublication({ policy, signal: new AbortController().signal })).rejects.toThrow();
+    expect(writes).toBe(0);
+  } finally { await handler.close(); await app.stop(true); }
+});

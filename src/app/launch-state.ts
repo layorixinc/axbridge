@@ -22,7 +22,7 @@ export async function stateDirectory(config: LaunchConfig, initialize: boolean) 
 export async function markInitialized(state: string, role: LaunchConfig['role']) {
   await writePrivate(join(state, 'initialized.json'), new TextEncoder().encode(JSON.stringify({ version: 1, role })));
 }
-export async function launchAssets(config: LaunchConfig) {
+export async function launchAssets(config: Pick<LaunchConfig, 'role' | 'stateDirectory' | 'asset'>) {
   const engine = config.role === 'host' ? 'frps' : 'frpc';
   let entry: NativeAssetEntry;
   if (embeddedRelease) {

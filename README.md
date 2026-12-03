@@ -6,6 +6,24 @@ Publish local applications through an authenticated gateway and an outbound conn
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. The Windows host embeds Better Auth/SQLite, owner initialization/sign-in, scoped bearer issuance, management/enrollment/MCP routing and owned native transport. It runs from source with Bun or from the complete standalone executable below. Actual public HTTPS/WSS and a separate Windows PC's connector/MCP passed isolated acceptance. Owner login/consent/client controls and code/PKCE/refresh/revocation are implemented. After bounded connector recovery, actual Claude web and ChatGPT Plugins completed OAuth and real MCP read/write/read against disposable data. The owner bridge-management console also has actual public HTTPS/browser and separate-PC connector/MCP-read acceptance. Temporary fixtures were removed; continuous deployment, Codex Cloud execution and public shipping-release acceptance are not claimed.
 
+### Guided connector and MCP tools
+
+The new `dist/axbridge-guided.exe` verification build includes the local setup wizard. Run it without arguments, or run `.\dist\axbridge-guided.exe setup`. It opens an owner-private, one-use bootstrap file in your browser; no token or passphrase belongs in a URL or command-line argument.
+
+1. On the host's `/owner` page, create/publish a reviewed bridge and issue its one-use enrollment token.
+2. On the app's PC, enter the host/tunnel origins and the exact literal-loopback endpoint, for example `http://127.0.0.1:5555/mcp`.
+3. Choose **Existing MCP server**, discover tools and explicitly enable/classify them. All discovered tools start unchecked. Alternatively choose **HTTP API functions** and add named operations with argument types, required flags and path/query/body/fixed-value bindings.
+4. Test explicitly; write tests require both allow-writes and separate confirmation. Discovery never invokes tools. A credential used for discovery is cleared afterward; enter it again when saving if the source requires it.
+5. Review publication consent, enter the invitation and new vault passphrase twice, then **Enroll and save**. **Start** is separate; **registered** does not mean **ready**.
+
+Saved profiles support unlock, revision-checked editing, start, stop, lock and confirmed local removal. Policy changes stop active publication and remain stopped until Start. Host/tunnel/endpoint/mode cannot be changed on an existing profile. Local removal does **not** revoke host credentials: revoke the enrollment on the host first. A failed/uncertain enrollment remains visible for inspection; it is never silently retried.
+
+The wizard requires no JSON manifest or filesystem-permission commands in the packaged path. Source development uses `bun src/main.ts setup --config <private-connector-asset-config>`. Storage defaults to `%LOCALAPPDATA%\axbridge-setup`; local CLI `--directory <private-path>` chooses another root. `--no-open` leaves the private launcher file for manual opening. Stop the local setup process with `q`/Ctrl+C to stop connectors and lock vaults; closing only the browser tab does not stop the process. Restart requires explicit vault unlock.
+
+HTTP operation paths are suffixes beneath the approved endpoint: endpoint `/api` plus mapping `/items/{id}` reaches `/api/items/{id}`. No redirect, external reference, arbitrary header or destination binding is permitted. Schema/response/body/tool-count limits are deliberate; unsupported schema keywords (`pattern`, `patternProperties`, `format`, nonlocal references) fail closed. This is explicit mapping, not OpenAPI import, website inference or an axcanvas-specific adapter.
+
+Observed proof: actual Chromium configured both modes against disposable servers; real frps/frpc carried filtered MCP discovery/read and an HTTP-mapped write, policy narrowing, lock/unlock, renewal and terminal revocation/unpublish. A source-free, restricted-PATH copy of the new EXE bootstrapped its real browser wizard and completed one HTTP-to-MCP write. This slice did not repeat public/second-PC/hosted-client or fresh-OS acceptance. See [exact setup evidence](ARCHITECTURE.md#observed-guided-setup-acceptance).
+
 ### Windows x64 standalone executable
 
 `dist/axbridge.exe` is a complete, unsigned local verification artifact. Copy **only that executable** to run either role; separately installed Bun, Node, frps/frpc, npm packages and application source are not runtime requirements. Windows PowerShell/.NET and a containing job permitting guardian breakaway are still required. Existing Cloudflare Tunnel configuration stays external and unchanged.

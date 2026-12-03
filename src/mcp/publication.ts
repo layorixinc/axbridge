@@ -1,0 +1,247 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { Client, StreamableHTTPClientTransport, type CallToolResult, type Tool } from '@modelcontextprotocol/client';
+import { McpServer, createMcpHandler, WebStandardStreamableHTTPServerTransport, isLegacyRequest, fromJsonSchema } from '@modelcontextprotocol/server';
+import { PublicationSchema, parsePublication, jsonSafe, localEndpoint, type Publication, type PublicationTool, type JsonValue } from './policy';
+export { PublicationSchema, type Publication } from './policy';
+export type DiscoveredTool = Pick<Tool, 'name' | 'description' | 'inputSchema' | 'outputSchema' | 'annotations'>;
+const MAX_BODY = 65536, MAX_RESPONSE = 1024 * 1024, MAX_SESSIONS = 16;
+const canonical = (value: unknown): string => JSON.stringify(value && typeof value === 'object'
+  ? Array.isArray(value) ? value.map(item => JSON.parse(canonical(item))) : Object.fromEntries(Object.keys(value).sort().map(key => [key, JSON.parse(canonical((value as Record<string, unknown>)[key]))])) : value);
+const errorResult = (code: string): CallToolResult => ({ isError: true, content: [{ type: 'text', text: code }] });
+function credential(value?: string) {
+  if (value !== undefined && (!value || value.length > 16384 || /[\u0000-\u0020\u007f]/.test(value))) throw new Error('invalid_upstream_credential');
+}
+function secretFree(value: unknown, token?: string) {
+  const text = JSON.stringify(value);
+  if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE) throw new Error('upstream_result_rejected');
+  if (token) {
+    const pending = [value];
+    while (pending.length) {
+      const next = pending.pop();
+      if (typeof next === 'string' && next.includes(token)) throw new Error('upstream_result_rejected');
+      if (next && typeof next === 'object') for (const [key, child] of Object.entries(next)) {
+        if (key.includes(token)) throw new Error('upstream_result_rejected'); pending.push(child);
+      }
+    }
+  }
+}
+async function limitedText(response: Response): Promise<string> {
+  if (!response.body) return '';
+  const parts: Uint8Array[] = [], reader = response.body.getReader(); let length = 0;
+  try {
+    for (;;) { const { done, value } = await reader.read(); if (done) break; length += value.length; if (length > MAX_RESPONSE) throw new Error('upstream_response_too_large'); parts.push(value); }
+    return Buffer.concat(parts, length).toString('utf8');
+  } finally { await reader.cancel().catch(() => {}); }
+}
+function boundFetch(endpoint: string, lifetime: AbortSignal) {
+  return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' || input instanceof URL ? new URL(input) : new URL(input.url);
+    if (url.href !== endpoint) throw new Error('unapproved_upstream_destination');
+    const response = await fetch(input, { ...init, proxy: false, redirect: 'error', signal: AbortSignal.any([lifetime, ...(init?.signal ? [init.signal] : [])]) });
+    if (!response.body) return response;
+    const reader = response.body.getReader(); let length = 0;
+    return new Response(new ReadableStream<Uint8Array>({ async pull(controller) {
+      try { const { done, value } = await reader.read(); if (done) { controller.close(); return; }
+        length += value.length; if (length > MAX_RESPONSE) { await reader.cancel(); throw new Error('upstream_response_too_large'); } controller.enqueue(value);
+      } catch { controller.error(new Error('upstream_stream_failed')); }
+    }, async cancel() { await reader.cancel().catch(() => {}); } }), { status: response.status, statusText: response.statusText, headers: response.headers });
+  };
+}
+async function sourceClient(endpoint: string, signal: AbortSignal, bearerToken?: string) {
+  if (!localEndpoint(endpoint)) throw new Error('invalid_local_endpoint'); credential(bearerToken);
+  const lifetime = new AbortController(), combined = AbortSignal.any([signal, lifetime.signal]);
+  const client = new Client({ name: 'axbridge-reviewed-upstream', version: '1.0.0' }, { listMaxPages: 4, versionNegotiation: { mode: 'auto' } });
+  const transport = new StreamableHTTPClientTransport(new URL(endpoint), { fetch: boundFetch(endpoint, combined),
+    requestInit: { redirect: 'error', ...(bearerToken ? { headers: { authorization: 'Bearer ' + bearerToken } } : {}) },
+    reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 } });
+  let closing: Promise<void> | undefined;
+  const close = () => closing ??= (async () => {
+    lifetime.abort(); await client.close();
+  })();
+  try { await client.connect(transport, { signal: combined, timeout: 10000 }); return { client, close }; }
+  catch { await close(); throw new Error('upstream_connection_failed'); }
+}
+async function listing(client: Client, signal: AbortSignal, token?: string): Promise<DiscoveredTool[]> {
+  const result = await client.listTools(undefined, { signal, timeout: 10000, cacheMode: 'bypass' });
+  if (result.tools.length > 32 || new Set(result.tools.map(tool => tool.name)).size !== result.tools.length) throw new Error('upstream_tool_capacity');
+  const tools = result.tools.map(tool => ({ name: tool.name, ...(tool.description ? { description: tool.description } : {}),
+    inputSchema: tool.inputSchema, ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}), ...(tool.annotations ? { annotations: tool.annotations } : {}) }));
+  secretFree(tools, token); return tools;
+}
+export async function discoverTools(endpoint: string, signal: AbortSignal, bearerToken?: string): Promise<DiscoveredTool[]> {
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(15000)]), source = await sourceClient(endpoint, bounded, bearerToken);
+  try { return await listing(source.client, bounded, bearerToken); }
+  catch { throw new Error('upstream_discovery_failed'); } finally { await source.close(); }
+}
+function checkTools(policy: Publication, tools: DiscoveredTool[]) {
+  for (const tool of policy.tools) {
+    if (!tool.enabled || (tool.access === 'write' && !policy.allowWrites) || tool.mapping.kind !== 'mcp') continue;
+    const name = tool.mapping.name, original = tools.find(value => value.name === name);
+    if (!original || canonical(original.inputSchema) !== canonical(tool.inputSchema)
+      || canonical(original.outputSchema ?? null) !== canonical(tool.outputSchema ?? null)) throw new Error('upstream_schema_changed');
+  }
+}
+function argumentValue(args: Record<string, unknown>, name: string) {
+  if (!Object.hasOwn(args, name)) throw new Error('missing_mapped_argument');
+  return args[name];
+}
+function requestFor(policy: Publication, tool: PublicationTool, args: Record<string, unknown>) {
+  if (tool.mapping.kind !== 'http') throw new Error('invalid_http_mapping');
+  const map = tool.mapping, target = new URL(policy.endpoint), prefix = target.pathname.replace(/\/$/, '');
+  const path = map.path.replace(/\{([A-Za-z_][A-Za-z0-9_.-]{0,63})\}/g, (_match, key: string) => {
+    const value = argumentValue(args, map.pathParams[key]!);
+    if (!['string', 'number', 'boolean'].includes(typeof value)) throw new Error('invalid_path_argument');
+    const text = String(value);
+    if (!text || text === '.' || text === '..' || /[\\/\u0000-\u0020]/.test(text) || /%2e|%2f|%5c/i.test(text)) throw new Error('invalid_path_argument');
+    return encodeURIComponent(text);
+  });
+  target.pathname = prefix + path;
+  if (target.origin !== new URL(policy.endpoint).origin || !target.pathname.startsWith(prefix + '/')) throw new Error('http_path_escape');
+  const bind = (binding: { argument: string } | { literal: JsonValue }) => 'argument' in binding ? argumentValue(args, binding.argument) : binding.literal;
+  for (const [key, binding] of Object.entries(map.query)) {
+    const value = bind(binding);
+    if (value !== null && !['string', 'number', 'boolean'].includes(typeof value)) throw new Error('invalid_query_argument');
+    target.searchParams.set(key, String(value));
+  }
+  const body = Object.fromEntries(Object.entries(map.body).map(([key, binding]) => [key, bind(binding)]));
+  return { target, method: map.method, body: ['GET', 'HEAD'].includes(map.method) ? undefined : JSON.stringify(body) };
+}
+async function httpCall(policy: Publication, tool: PublicationTool, args: Record<string, unknown>, signal: AbortSignal, token?: string): Promise<CallToolResult> {
+  const request = requestFor(policy, tool, args); // Invalid destination/binding is rejected before fetch.
+  try {
+    const response = await fetch(request.target, { method: request.method, body: request.body, redirect: 'error', proxy: false, signal,
+      headers: { accept: 'application/json, text/plain', ...(request.body ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: 'Bearer ' + token } : {}) } });
+    if (!response.ok) { await response.body?.cancel(); return errorResult('upstream_http_' + response.status); }
+    const text = await limitedText(response);
+    let value: unknown = text;
+    if (response.headers.get('content-type')?.split(';')[0]?.trim() === 'application/json') value = JSON.parse(text);
+    if (!jsonSafe(value)) return errorResult('upstream_result_rejected');
+    const result: CallToolResult = { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }], structuredContent: value };
+    secretFree(result, token); return result;
+  } catch { if (signal.aborted) throw new Error('tool_call_cancelled'); return errorResult('upstream_request_failed'); }
+}
+
+export async function openPublication(options: { policy: Publication; bearerToken?: string; signal: AbortSignal }) {
+  const policy = parsePublication(structuredClone(options.policy)); credential(options.bearerToken);
+  if (options.signal.aborted) throw new Error('publication_stopped');
+  // Validate reviewed schemas before admitting any remote client or native binding.
+  for (const tool of policy.tools) { fromJsonSchema(tool.inputSchema); if (tool.outputSchema) fromJsonSchema(tool.outputSchema); }
+  if (policy.mode === 'mcp') checkTools(policy, await discoverTools(policy.endpoint, options.signal, options.bearerToken));
+  const lifetime = new AbortController(), signal = AbortSignal.any([options.signal, lifetime.signal]);
+  const authorization = 'Bearer ' + randomBytes(32).toString('base64url');
+  type Session = { server: McpServer; transport: WebStandardStreamableHTTPServerTransport; used: number; close(): Promise<void> };
+  const sessions = new Map<string, Session>(), sources = new Set<Awaited<ReturnType<typeof sourceClient>>>(), pending = new Set<Promise<McpServer>>();
+  const exchanges = new Set<AbortController>(); let closed = false;
+  async function makeServer(requestSignal: AbortSignal, legacy: boolean) {
+    const combined = AbortSignal.any([signal, requestSignal]); let upstream: Awaited<ReturnType<typeof sourceClient>> | undefined;
+    if (policy.mode === 'mcp') {
+      upstream = await sourceClient(policy.endpoint, combined, options.bearerToken); sources.add(upstream);
+      try { checkTools(policy, await listing(upstream.client, combined, options.bearerToken)); }
+      catch { sources.delete(upstream); await upstream.close(); throw new Error('upstream_schema_changed'); }
+    }
+    const server = new McpServer({ name: 'axbridge-reviewed-publication', version: '1.0.0' });
+    if (upstream) {
+      const source = upstream;
+      server.server.onclose = () => { void source.close().finally(() => sources.delete(source)).catch(() => {}); };
+    }
+    for (const tool of policy.tools) {
+      if (!tool.enabled || (tool.access === 'write' && !policy.allowWrites)) continue;
+      server.registerTool(tool.name, { description: tool.description, inputSchema: fromJsonSchema<Record<string, unknown>>(tool.inputSchema),
+        ...(tool.outputSchema ? { outputSchema: fromJsonSchema(tool.outputSchema) } : {}), annotations: { readOnlyHint: tool.access === 'read' } },
+      async (args, context) => {
+        if (closed || !tool.enabled || (tool.access === 'write' && !policy.allowWrites)) return errorResult('tool_forbidden');
+        const callSignal = AbortSignal.any([signal, context.mcpReq.signal, AbortSignal.timeout(30000)]);
+        if (tool.mapping.kind === 'http') return httpCall(policy, tool, args, callSignal, options.bearerToken);
+        try {
+          if (!upstream) return errorResult('upstream_unavailable');
+          if (legacy) checkTools(policy, await listing(upstream.client, callSignal, options.bearerToken));
+          const progressToken = context.mcpReq._meta?.progressToken;
+          const result = await upstream.client.callTool({ name: tool.mapping.name, arguments: args }, { signal: callSignal, timeout: 30000,
+            ...(progressToken === undefined ? {} : { onprogress: async progress => {
+              try { secretFree(progress, options.bearerToken); await context.mcpReq.notify({ method: 'notifications/progress', params: { ...progress, progressToken } }); }
+              catch { /* Invalid progress cannot disclose upstream credentials. */ }
+            } }) });
+          secretFree(result, options.bearerToken); return result;
+        } catch { if (callSignal.aborted) throw new Error('tool_call_cancelled'); return errorResult('upstream_call_failed_or_schema_changed'); }
+      });
+    }
+    return server;
+  }
+  function factory(requestSignal: AbortSignal, legacy: boolean) {
+    const promise = makeServer(requestSignal, legacy); pending.add(promise);
+    void promise.finally(() => pending.delete(promise)).catch(() => {}); return promise;
+  }
+  const modern = createMcpHandler(context => factory(context.requestInfo?.signal ?? signal, false), { legacy: 'reject', maxRequestBodySize: MAX_BODY });
+  let origin = '';
+  const listener = Bun.serve({ hostname: '127.0.0.1', port: 0, idleTimeout: 40, maxRequestBodySize: MAX_BODY, async fetch(request) {
+    const url = new URL(request.url);
+    if (request.headers.get('host') !== new URL(origin).host || url.origin !== origin || url.pathname !== '/mcp' || url.search) return new Response(null, { status: 404 });
+    const supplied = request.headers.get('authorization') ?? '';
+    if (supplied.length !== authorization.length || !timingSafeEqual(Buffer.from(supplied), Buffer.from(authorization))) return new Response(null, { status: 401 });
+    if (request.headers.has('origin') && request.headers.get('origin') !== origin) return new Response(null, { status: 403 });
+    if (closed || exchanges.size >= 16) return new Response(null, { status: closed ? 503 : 429 });
+    const exchange = new AbortController(); exchanges.add(exchange);
+    const combined = AbortSignal.any([signal, request.signal, exchange.signal, AbortSignal.timeout(30000)]);
+    const forwarded = new Request(request, { signal: combined });
+    let response: Response;
+    try {
+      if (await isLegacyRequest(forwarded, undefined, { maxRequestBodySize: MAX_BODY })) {
+        const id = request.headers.get('mcp-session-id'); let session = id ? sessions.get(id) : undefined;
+        if (!session) {
+          if (id || request.method !== 'POST') return new Response(null, { status: 404 });
+          if (sessions.size >= MAX_SESSIONS) return new Response(null, { status: 429 });
+          const server = await factory(signal, true);
+          const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: () => crypto.randomUUID(), maxRequestBodySize: MAX_BODY,
+            onsessioninitialized: sessionId => { sessions.set(sessionId, session!); },
+            onsessionclosed: async sessionId => { const previous = sessions.get(sessionId); sessions.delete(sessionId); await previous?.close(); } });
+          let stopping: Promise<void> | undefined;
+          session = { server, transport, used: Date.now(), close: () => stopping ??= server.close() };
+          await server.connect(transport);
+          response = await transport.handleRequest(forwarded);
+          if (!transport.sessionId) await session.close();
+        } else { session.used = Date.now(); response = await session.transport.handleRequest(forwarded); }
+      } else response = await modern.fetch(forwarded);
+      if (!response.body) return response;
+      const reader = response.body.getReader();
+      return new Response(new ReadableStream<Uint8Array>({ async pull(controller) {
+        try { const item = await reader.read(); if (item.done) { exchanges.delete(exchange); controller.close(); } else controller.enqueue(item.value); }
+        catch { exchanges.delete(exchange); controller.error(new Error('publication_stream_closed')); }
+      }, async cancel() { exchange.abort(); exchanges.delete(exchange); await reader.cancel().catch(() => {}); } }), { status: response.status, headers: response.headers });
+    } catch { return new Response(null, { status: combined.aborted ? 499 : 502 }); }
+    finally { if (!response!?.body) exchanges.delete(exchange); }
+  } });
+  origin = listener.url.origin;
+  const sweep = setInterval(() => { for (const [id, session] of sessions) if (Date.now() - session.used > 300000) {
+    sessions.delete(id); void session.close().catch(() => {});
+  } }, 30000); sweep.unref();
+  let closing: Promise<void> | undefined;
+  function close() {
+    return closing ??= (async () => {
+      closed = true; lifetime.abort(); clearInterval(sweep); options.signal.removeEventListener('abort', aborted);
+      for (const exchange of exchanges) exchange.abort();
+      await modern.close(); await Promise.allSettled([...pending]);
+      const results = await Promise.allSettled([...sessions.values()].map(session => session.close())); sessions.clear();
+      const sourceResults = await Promise.allSettled([...sources].map(source => source.close())); sources.clear(); await listener.stop(true);
+      if ([...results, ...sourceResults].some(result => result.status === 'rejected')) throw new Error('publication_cleanup_failed');
+    })();
+  }
+  const aborted = () => { void close().catch(() => {}); };
+  options.signal.addEventListener('abort', aborted, { once: true }); if (options.signal.aborted) aborted();
+  return { endpoint: origin + '/mcp', authorization, close };
+}
+
+export async function testPublication(options: { policy: Publication; name: string; args: Record<string, unknown>; confirmWrite: boolean; bearerToken?: string; signal: AbortSignal }): Promise<CallToolResult> {
+  const policy = parsePublication(options.policy), tool = policy.tools.find(value => value.name === options.name);
+  if (!tool?.enabled || (tool.access === 'write' && (!policy.allowWrites || !options.confirmWrite))) throw new Error('tool_test_not_confirmed');
+  // Validate before any HTTP side effect; malformed route values also fail before connecting.
+  const schema = fromJsonSchema<Record<string, unknown>>(tool.inputSchema);
+  const validation = await schema['~standard'].validate(options.args);
+  if (validation.issues) throw new Error('invalid_tool_arguments');
+  if (tool.mapping.kind === 'http') requestFor(policy, tool, options.args);
+  const publication = await openPublication({ policy, bearerToken: options.bearerToken, signal: options.signal });
+  const client = new Client({ name: 'axbridge-local-tool-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto' } });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL(publication.endpoint), { requestInit: { headers: { authorization: publication.authorization }, redirect: 'error' }, reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 } }), { signal: options.signal, timeout: 10000 });
+    return await client.callTool({ name: tool.name, arguments: options.args }, { signal: options.signal, timeout: 30000 });
+  } finally { await client.close(); await publication.close(); }
+}
