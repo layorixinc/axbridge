@@ -1,4 +1,4 @@
-import { evaluateBridgeAccess } from '../bridge/policy';
+import { evaluateBridgeAccess, type BridgeMembership } from '../bridge/policy';
 import type { BindingLease, BindingRegistry, BridgeCatalog } from '../bridge/ports';
 import type { CredentialVerifier } from '../identity/credentials';
 import type { BridgeProxyOptions } from '../transport/bridge-proxy';
@@ -7,6 +7,8 @@ export interface GatewayDependencies {
   readonly bridges: BridgeCatalog;
   readonly bindings: BindingRegistry;
   readonly credentials: CredentialVerifier;
+  /** Owner-managed members admitted beside the owner; absent means owner-only. */
+  readonly members?: BridgeMembership;
 }
 
 /** Capture one route generation, but recheck authority after async credential verification. */
@@ -27,11 +29,12 @@ export function createBridgeAuthorizer(
         || current.binding.bridgeRevision !== expected.binding.bridgeRevision
         || current.binding.forwardPort !== expected.binding.forwardPort
         || current.binding.upstream !== expected.binding.upstream
-        || evaluateBridgeAccess(registration, current, credential, Date.now()) !== 'allowed') return null;
+        || evaluateBridgeAccess(registration, current, credential, Date.now(), dependencies.members) !== 'allowed') return null;
     return {
       credentialId: credential.credentialId,
       expiresAt: credential.expiresAt,
       revoked: AbortSignal.any([credential.revoked, current.invalidated]),
+      principalId: credential.principal.id,
     };
   };
 }

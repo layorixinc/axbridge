@@ -5,22 +5,23 @@ import type { SecretStore } from '../secrets/store';
 import { openBetterAuthIdentity } from '../identity/better-auth';
 import type { CredentialAuthority, CredentialTrust } from '../identity/authority';
 import type { CredentialStore } from '../storage/credential-store';
-import { bridgePath } from '../bridge/model';
+import { bridgePath, isBridgeId } from '../bridge/model';
 import { HOSTED_CLIENT_PROFILES, HOSTED_SCOPES, hostedAuthorizationQuery } from '../identity/hosted-contracts';
 import { loginPage, consentPage, accessPage, authCss, authJs, authHtml } from '../ui/auth';
 import type { OwnerManagement } from './owner-management';
 import { managementPage, managementCss, managementJs } from '../ui/management';
 import { IdentityGrantError } from '../identity/token-response';
-import type { CredentialRecord } from '../identity/records';
+import { credentialPrincipalId, type CredentialRecord } from '../identity/records';
+import type { BridgeMembership } from '../bridge/policy';
 
 const bootstrapRef = 'host:embedded-identity';
 const bootstrapSchema = z.object({ secret: z.string().min(32).max(4096), password: z.string().min(12).max(128),
   reviewed: z.string().min(1).max(32768) }).strict();
 type Identity = Awaited<ReturnType<typeof openBetterAuthIdentity>>;
 type OwnerPolicyIdentity = Pick<Identity, 'issuer' | 'ownerSubject' | 'hostedClients' | 'hostedResources'
-  | 'isOwnerSession' | 'ownerAccessToken' | 'ownerSessionAccessToken' | 'resetHostedClient' | 'disableHostedClient'>;
+  | 'isOwnerSession' | 'ownerAccessToken' | 'ownerSessionAccessToken' | 'resetHostedClient' | 'disableHostedClient' | 'createMember'>;
 
-export async function openHostIdentity(config: HostLaunchConfig, state: string, vault: SecretStore, initialize: boolean, ownerPassword?: string) {
+export async function openHostIdentity(config: HostLaunchConfig, state: string, vault: SecretStore, initialize: boolean, ownerPassword?: string, members?: BridgeMembership) {
   const reviewed = JSON.stringify({ origin: config.publicOrigin, email: config.identity.ownerEmail, bridges: config.ownerBridgeIds });
   let bootstrap: z.infer<typeof bootstrapSchema>;
   if (initialize) {
@@ -35,11 +36,13 @@ export async function openHostIdentity(config: HostLaunchConfig, state: string, 
   }
   const issuer = config.publicOrigin + '/auth', resources = new URL(config.publicOrigin); resources.protocol = 'https:';
   const ownerResource = resources.origin + '/resources/owner', connectorResource = resources.origin + '/resources/connector';
+  const bridgeOf = new Map(config.ownerBridgeIds.map(id => [config.publicOrigin + bridgePath(id), id]));
   const identity = await openBetterAuthIdentity({ directory: join(state, 'identity'), issuer, ownerResource, connectorResource,
     owner: { email: config.identity.ownerEmail, password: bootstrap.password }, secret: bootstrap.secret,
     vault, initialize, allowLoopbackHttp: config.development, tokenTtlSeconds: config.identity.connectorTtlSeconds,
     hostedResources: config.ownerBridgeIds.map(id => config.publicOrigin + bridgePath(id)), hostedClients: HOSTED_CLIENT_PROFILES,
-    hostedTtlSeconds: config.identity.agentTtlSeconds });
+    hostedTtlSeconds: config.identity.agentTtlSeconds,
+    admitSubject: (subject, resource) => { const bridgeId = bridgeOf.get(resource); return Boolean(bridgeId && members?.isMember(bridgeId, credentialPrincipalId({ issuer, subject }))); } });
   try { if (initialize) await vault.set(bootstrapRef, JSON.stringify(bootstrap)); }
   catch (error) { await identity.close(); throw error; }
   const jwksUrl = issuer + '/jwks';
@@ -111,11 +114,32 @@ export async function createHostTokenPolicy(identity: OwnerPolicyIdentity, autho
     },
     async registerHosted(accessToken: string) {
       const evidence = await authority.inspectIssuerToken('agent', accessToken);
-      if (!evidence?.client_id || evidence.iss !== pinned.iss || evidence.sub !== identity.ownerSubject || !identity.hostedClients.some(client => client.clientId === evidence.client_id)
-        || !resources.has(evidence.aud) || !identity.hostedResources.includes(evidence.aud) || !evidence.scope.split(/\s+/).includes('bridge:access')
+      const bridgeId = evidence ? resources.get(evidence.aud) : undefined;
+      const member = Boolean(evidence && bridgeId && evidence.sub !== identity.ownerSubject && catalog.members.isMember(bridgeId, credentialPrincipalId({ issuer: evidence.iss, subject: evidence.sub })));
+      if (!evidence?.client_id || evidence.iss !== pinned.iss || (evidence.sub !== identity.ownerSubject && !member) || !identity.hostedClients.some(client => client.clientId === evidence.client_id)
+        || !bridgeId || !identity.hostedResources.includes(evidence.aud) || !evidence.scope.split(/\s+/).includes('bridge:access')
         || evidence.scope.split(/\s+/).some(scope => !(HOSTED_SCOPES as readonly string[]).includes(scope))) throw new Error('Hosted issuer evidence rejected');
+      // A member credential's principal is the member; the owner's remains the owner. Neither comes from a request header.
       catalog.hosted.register(evidence.client_id, { credentialId: crypto.randomUUID(), issuer: evidence.iss, subject: evidence.sub, tokenId: evidence.jti,
-        owner, use: 'agent', audience: evidence.aud, capabilities: ['bridge:access'], bridgeIds: [resources.get(evidence.aud)!], expiresAt: evidence.exp * 1000 });
+        owner: member ? { issuer: evidence.iss, subject: evidence.sub } : owner, use: 'agent', audience: evidence.aud, capabilities: ['bridge:access'], bridgeIds: [bridgeId], expiresAt: evidence.exp * 1000 });
+    },
+    async createMember(headers: Headers, input: { bridgeId: string; email: string; password: string }) {
+      if (!reviewedBridges.has(input.bridgeId)) return null;
+      const subject = await identity.createMember(headers, { email: input.email, password: input.password });
+      if (!subject) return null;
+      const record = catalog.members.add(input.bridgeId, { issuer: identity.issuer, subject }, input.email);
+      return { bridgeId: record.bridgeId, principalId: record.principalId, email: record.email };
+    },
+    async members(headers: Headers) {
+      if (!await identity.isOwnerSession(headers)) return null;
+      return bridgeIds.flatMap(bridgeId => catalog.members.list(bridgeId).map(member => ({ bridgeId, principalId: member.principalId, email: member.email, revoked: member.revokedAt !== null })));
+    },
+    async revokeMember(headers: Headers, input: { bridgeId: string; principalId: string }) {
+      if (!await identity.isOwnerSession(headers)) return null;
+      if (!reviewedBridges.has(input.bridgeId)) return null;
+      for (const credentialId of catalog.members.revoke(input.bridgeId, input.principalId)) authority.revoke(credentialId);
+      authority.recheck();
+      return { revoked: true };
     },
     async clients(headers: Headers) {
       if (!await identity.isOwnerSession(headers)) return null;
@@ -199,6 +223,36 @@ export function startHostIdentityServer(options: {
           if (!body.success || !options.identity.hostedClients.some(client => client.profileId === body.data.profileId)) return json({ code: 'invalid_owner_request' }, 400);
           const result = await options.policy.revoke(request.headers, body.data.profileId, path.endsWith('/reset'));
           return result ? json(result) : json({ code: 'owner_session_required' }, 401);
+        }
+        if (path === '/owner/members' || path === '/owner/members/revoke') {
+          if (!options.ready()) return json({ code: 'host_starting' }, 503);
+          if (request.method === 'GET' && path === '/owner/members') {
+            const members = await options.policy.members(request.headers);
+            return members ? json({ version: 1, members }) : json({ code: 'owner_session_required' }, 401);
+          }
+          if (request.method !== 'POST' || request.headers.get('origin') !== options.publicOrigin) return json({ code: 'owner_origin_forbidden' }, 403);
+          if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) return json({ code: 'json_required' }, 415);
+          const raw = await request.json();
+          if (path === '/owner/members') {
+            const body = z.object({ bridgeId: z.string().refine(isBridgeId), email: z.email().max(254), password: z.string().min(12).max(128) }).strict().safeParse(raw);
+            if (!body.success || !options.policy.resources.includes(options.publicOrigin + bridgePath(body.data.bridgeId))) return json({ code: 'invalid_owner_request' }, 400);
+            if (!await options.identity.isOwnerSession(request.headers)) return json({ code: 'owner_session_required' }, 401);
+            const created = await options.policy.createMember(request.headers, body.data);
+            return created ? json(created, 201) : json({ code: 'owner_session_required' }, 401);
+          }
+          const body = z.object({ bridgeId: z.string().refine(isBridgeId), principalId: z.string().min(1).max(1024) }).strict().safeParse(raw);
+          if (!body.success) return json({ code: 'invalid_owner_request' }, 400);
+          const result = await options.policy.revokeMember(request.headers, body.data);
+          return result ? json(result) : json({ code: 'owner_session_required' }, 401);
+        }
+        if (path === '/auth/oauth2/consent' && request.method === 'POST') {
+          // Consent is admitted only for subjects the reviewed resource policy allows; a direct POST cannot skip the view check.
+          const copy = canonical.clone();
+          let query: string | null = null;
+          try { const raw = await copy.json() as { oauth_query?: unknown }; if (typeof raw.oauth_query === 'string') query = raw.oauth_query; } catch { /* handled below */ }
+          if (!query) return json({ code: 'invalid_consent' }, 400);
+          const view = new URL(options.publicOrigin + '/auth/consent'); view.searchParams.set('oauth_query', query);
+          if (!await options.identity.consentView(new Request(view, { headers: request.headers }))) return json({ code: 'invalid_consent' }, 403);
         }
         const tokenRequest = path === '/auth/oauth2/token' && request.method === 'POST';
         if ((tokenRequest || path === '/auth/oauth2/authorize' || path === '/auth/oauth2/consent') && !options.ready())

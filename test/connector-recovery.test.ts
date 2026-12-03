@@ -131,3 +131,15 @@ test('scheduled renewal connects the successor before stopping the predecessor a
   expect(f.events.filter(e => e.event === 'ready').map(e => e.fields.generation)).toEqual([1, 2, 3]);
   expect(f.events.some(e => e.event === 'reconnecting')).toBe(true); expect(f.active.size).toBe(0);
 }, 10_000);
+
+test('after promotion the predecessor is asked to drain before stopping, and shutdown is not blocked by a long drain', async () => {
+  const f = fixture(); let generation = 0; const stops: Array<{ generation: number; drainMs: number | undefined }> = [];
+  const make = () => { const s = f.session(++generation), g = generation; const original = s.result.stop;
+    return { ...s, result: { ...s.result, expiresAtMonotonicMs: performance.now() + 150, async stop(graceMs: number, drainMs?: number) { stops.push({ generation: g, drainMs }); if (drainMs) await new Promise<void>(r => { const t = setTimeout(r, 3000); f.controller.signal.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true }); }); await original.call(s.result, graceMs); } } }; };
+  const run = runConnectorRecovery({ signal: f.controller.signal, renewalLeadMs: 50, renew: async () => {}, connect: async () => make().result,
+    report(event, fields) { f.report(event, fields); if (event === 'ready' && fields.generation === 2) setTimeout(() => f.controller.abort(), 100); } });
+  const settled = await Promise.race([run.then(() => 'returned'), new Promise(resolve => setTimeout(() => resolve('blocked'), 2000))]);
+  expect(settled).toBe('returned');
+  expect(stops[0]).toEqual({ generation: 1, drainMs: expect.any(Number) }); expect(stops[0]!.drainMs!).toBeGreaterThan(0);
+  await run; expect(f.active.size).toBe(0);
+}, 10_000);

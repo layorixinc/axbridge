@@ -34,11 +34,13 @@ export interface BetterAuthIdentityOptions {
   allowLoopbackHttp?: boolean; tokenTtlSeconds?: number;
   hostedResources?: readonly string[]; hostedClients?: readonly HostedClientProfile[];
   hostedTtlSeconds?: number;
+  /** Non-owner admission for one hosted resource; absent means owner-only consent. */
+  admitSubject?: (subject: string, resource: string) => boolean;
 }
 
 /** Trusted in-process composition API. Public HTTP deliberately excludes signup and client administration. */
 export async function openBetterAuthIdentity(input: BetterAuthIdentityOptions) {
-  const { vault, ...parameters } = input, parsed = configuration.safeParse(parameters);
+  const { vault, admitSubject, ...parameters } = input, parsed = configuration.safeParse(parameters);
   if (!parsed.success) throw new TypeError('Invalid embedded identity configuration');
   const options = parsed.data, base = new URL(options.issuer);
   if (options.ownerResource === options.connectorResource || base.pathname === '/' || base.pathname.endsWith('/')
@@ -221,8 +223,19 @@ export async function openBetterAuthIdentity(input: BetterAuthIdentityOptions) {
       get hostedClients(): readonly HostedClientInfo[] { return [...hostedClients.values()]; },
       hostedResources: Object.freeze([...options.hostedResources]),
       isOwnerSession: (headers: Headers) => owned(async () => (await auth.api.getSession({ headers }))?.user.id === ownerId),
+      /** Owner-only member creation; public sign-up stays disabled. Returns the framework subject, never a session. */
+      createMember: (headers: Headers, member: { email: string; password: string }) => owned(async () => {
+        if ((await auth.api.getSession({ headers }))?.user.id !== ownerId) return null;
+        const account = z.object({ email: z.email().max(254), password: z.string().min(12).max(128) }).strict().parse(member);
+        const created = await auth.api.signUpEmail({ body: { ...account, name: 'Axbridge member' } });
+        const parsedUser = z.object({ user: z.object({ id: z.string().min(1) }) }).safeParse(created);
+        if (!parsedUser.success) throw new Error('Member creation result rejected');
+        return parsedUser.data.user.id;
+      }),
       consentView: (request: Request): Promise<HostedConsent | null> => owned(async () => {
-        if ((await auth.api.getSession({ headers: request.headers }))?.user.id !== ownerId) return null;
+        const subject = (await auth.api.getSession({ headers: request.headers }))?.user.id;
+        if (!subject) return null;
+        const admitted = (resource: string) => subject === ownerId || Boolean(admitSubject?.(subject, resource));
         const continuation = hostedAuthorizationQuery(new URL(request.url).searchParams);
         if (continuation === null) return null;
         const params = new URLSearchParams(continuation), signed = new Set(['sig', 'ba_param', ...params.getAll('ba_param')]);
@@ -230,7 +243,7 @@ export async function openBetterAuthIdentity(input: BetterAuthIdentityOptions) {
         if (!await verifyOAuthQueryParams(query, (await auth.$context).secret)) return null;
         const verified = new URLSearchParams(query), client = [...hostedClients.values()].find(client => client.clientId === verified.get('client_id'));
         const resource = verified.get('resource'), redirectUri = verified.get('redirect_uri'), scopes = (verified.get('scope') ?? '').split(/\s+/).filter(Boolean);
-        if (!client || !resource || !options.hostedResources.includes(resource) || !redirectUri || !client.redirectUris.includes(redirectUri)
+        if (!client || !resource || !options.hostedResources.includes(resource) || !admitted(resource) || !redirectUri || !client.redirectUris.includes(redirectUri)
           || !scopes.includes('bridge:access') || scopes.some(scope => !(HOSTED_SCOPES as readonly string[]).includes(scope))) return null;
         await auth.api.getOAuthClientPublic({ headers: request.headers, query: { client_id: client.clientId } });
         return { query, clientName: client.name, resource, redirectUri, scopes };

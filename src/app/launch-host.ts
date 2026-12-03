@@ -27,7 +27,7 @@ export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket
     const hosts = openHostStore(join(state, 'host.sqlite')); resources.push(() => hosts.close());
     const credentials = openCredentialStore(join(state, 'credentials.sqlite')); resources.push(() => credentials.close());
     const assets = await launchAssets(config);
-    const embedded = await openHostIdentity(config, state, vault, initialize, secrets.ownerPassword); resources.push(() => embedded.identity.close());
+    const embedded = await openHostIdentity(config, state, vault, initialize, secrets.ownerPassword, credentials.members); resources.push(() => embedded.identity.close());
     const authority = createCredentialAuthority({ store: credentials, trust: embedded.trust, jwksFetch: embedded.jwksFetch,
       allowLoopbackHttp: config.development }); resources.push(() => authority.close());
     const policy = await createHostTokenPolicy(embedded.identity, authority, credentials, config.ownerBridgeIds);
@@ -49,7 +49,7 @@ export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket
     const enrollment = createEnrollmentServer({ service: enrollmentService, publicOrigin: config.publicOrigin, allowLoopbackHttp: config.development }); resources.push(() => enrollment.close());
     ownerManagement = createOwnerManagement({ publicOrigin: config.publicOrigin, bridgeIds: config.ownerBridgeIds, publication, enrollment: enrollmentService, issue: policy.management });
     const gateway = await startHostGateway({ role: 'host', publicOrigin: config.publicOrigin, listen: { hostname: '127.0.0.1', port: 0 },
-      stateDirectory: state, limits: config.limits }, { bridges: hosts.bridges, bindings: native.bindings, credentials: authority }); resources.push(() => gateway.close());
+      stateDirectory: state, limits: config.limits }, { bridges: hosts.bridges, bindings: native.bindings, credentials: authority, members: credentials.members }); resources.push(() => gateway.close());
     listener.activate({ gateway: `http://127.0.0.1:${gateway.address.port}`, management: management.url, enrollment: enrollment.url, bindings: native.controlUrl });
     ready = true;
     signal.throwIfAborted();

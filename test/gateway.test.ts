@@ -138,3 +138,36 @@ test('credential verifier failure is unavailable, never an anonymous fallback', 
   expect((await fetch(f.url, { method: 'POST', headers })).status).toBe(503);
   expect(f.state.contacts).toBe(0);
 });
+
+test('promoting a successor keeps a predecessor stream open until it ends while new requests route to the successor', async () => {
+  const f = await fixture();
+  const successor = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
+    if (request.headers.get('authorization') !== 'Bearer successor-private') return new Response(null, { status: 401 });
+    return Response.json({ generation: 2 });
+  } });
+  cleanup.push(async () => { await successor.stop(true); });
+  f.state.stream = true;
+  const streaming = await fetch(f.url, { headers });
+  expect(streaming.status).toBe(200);
+  const reader = streaming.body!.getReader();
+  expect(new TextDecoder().decode((await reader.read()).value)).toContain('data: private');
+  // Promotion: routed lease switches while the old lease stays valid (not invalidated).
+  f.binding = { binding: { bridgeId: 'alpha', connectorId: 'connector', bridgeRevision: 1, generation: 2, forwardPort: successor.port!, upstream: `http://127.0.0.1:${successor.port}/mcp` },
+    invalidated: new AbortController().signal, upstreamAuthorization: 'Bearer successor-private' };
+  f.state.stream = false;
+  expect(await (await fetch(f.url, { headers })).json()).toEqual({ generation: 2 });
+  const next = Promise.race([reader.read().then(r => r.done ? 'ended' : 'data'), new Promise(resolve => setTimeout(() => resolve('still-open'), 500))]);
+  expect(await next).toBe('still-open');
+  f.bindingRevoked.abort(); // predecessor withdrawn afterwards
+  await f.streamCancelled;
+});
+
+test('the gateway replaces any caller-supplied principal header with the authorized principal', async () => {
+  const f = await fixture();
+  const seen: Array<string | null> = [];
+  const echo = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) { seen.push(request.headers.get('x-axbridge-principal')); return Response.json({}); } });
+  cleanup.push(async () => { await echo.stop(true); });
+  f.binding = { ...f.binding!, binding: { ...f.binding!.binding, generation: 3, forwardPort: echo.port!, upstream: `http://127.0.0.1:${echo.port}/mcp` }, upstreamAuthorization: undefined };
+  expect((await fetch(f.url, { headers: { ...headers, 'x-axbridge-principal': 'forged' } })).status).toBe(200);
+  expect(seen).toEqual(['owner']);
+});

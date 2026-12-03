@@ -23,19 +23,31 @@ export function createGateway(
   limits: RouteLimits,
   dependencies: GatewayDependencies,
 ): Gateway {
-  const routes = new Map<string, Route>();
+  const routes = new Map<string, Route>(), draining = new Set<Route>();
   let closed = false;
+  const retire = (route: Route) => {
+    draining.delete(route);
+    route.lease.invalidated.removeEventListener('abort', route.invalidated);
+    route.proxy.unpublish();
+  };
+  /** A replaced route keeps its in-flight exchanges until they end, its lease is invalidated or the gateway closes. */
+  const drain = (route: Route) => {
+    draining.add(route);
+    if (route.lease.invalidated.aborted || route.proxy.activeRequests === 0) { retire(route); return; }
+    const timer = setInterval(() => { if (route.proxy.activeRequests === 0 || !draining.has(route)) { clearInterval(timer); if (draining.has(route)) retire(route); } }, 250);
+    timer.unref();
+  };
   const remove = (id: string) => {
     const route = routes.get(id);
     if (!route) return;
     routes.delete(id);
-    route.lease.invalidated.removeEventListener('abort', route.invalidated);
-    route.proxy.unpublish();
+    retire(route);
   };
   return {
     close() {
       closed = true;
       for (const id of routes.keys()) remove(id);
+      for (const route of [...draining]) retire(route);
     },
     async handle(request, response) {
       const reject = (status: number) => {
@@ -64,7 +76,10 @@ export function createGateway(
             || route.lease.binding.forwardPort !== lease.binding.forwardPort
             || route.lease.binding.upstream !== lease.binding.upstream
             || route.lease.upstreamAuthorization !== lease.upstreamAuthorization)) {
-          remove(id); route = undefined;
+          routes.delete(id); route.lease.invalidated.removeEventListener('abort', route.invalidated);
+          const previous = route; route = undefined;
+          if (previous.lease.invalidated.aborted) retire(previous);
+          else { previous.lease.invalidated.addEventListener('abort', () => retire(previous), { once: true }); drain(previous); }
         }
         if (!route) {
           const target = new URL(lease.binding.upstream);

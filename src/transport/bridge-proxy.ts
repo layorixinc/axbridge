@@ -8,6 +8,8 @@ export interface BridgeGrant {
   /** Owned by the credential authority; abort before acknowledging revocation. */
   revoked: AbortSignal;
   expiresAt: number;
+  /** Host-assigned principal to forward upstream; the caller's own header is always discarded. */
+  principalId?: string;
 }
 
 export interface BridgeProxyOptions {
@@ -197,6 +199,7 @@ export function createBridgeProxy(options: BridgeProxyOptions): BridgeProxy {
         if (name !== 'host' && !Object.hasOwn(forwardedHeaders, name) && !name.startsWith('mcp-')) delete request.headers[name];
       }
       if (options.upstreamAuthorization) request.headers.authorization = options.upstreamAuthorization;
+      if (grant.principalId) request.headers['x-axbridge-principal'] = grant.principalId;
       // Adding a data listener must not drain an already buffered upload before httpxy pipes it.
       request.pause();
       request.on('data', limitBody);

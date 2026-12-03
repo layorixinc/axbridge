@@ -54,8 +54,10 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
     throw new ConnectorFailure('operation_failed', 'native');
   const relay = createBridgeProxy({ publicOrigin: configuration.hostOrigin, publicPath: '/mcp', upstream: target.href,
     maxConcurrent: 32, maxBodyBytes: 1_048_576, maxDurationMs: 120_000,
-    authorize: async () => ({ credentialId: credential.credentialId, revoked: lifetime.signal,
-      expiresAt: Date.now() + Math.max(0, expiresAtMonotonicMs - performance.now()) }),
+    authorize: async request => ({ credentialId: credential.credentialId, revoked: lifetime.signal,
+      expiresAt: Date.now() + Math.max(0, expiresAtMonotonicMs - performance.now()),
+      // The only peer is the authenticated host gateway; its principal assertion is forwarded to the reviewed publication.
+      ...(typeof request.headers['x-axbridge-principal'] === 'string' ? { principalId: request.headers['x-axbridge-principal'] } : {}) }),
     ...(options.publication ? { upstreamAuthorization: options.publication.authorization } : {}),
   });
   const authorized = (value: string | undefined) => {
@@ -69,11 +71,15 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
     request.headers.host = new URL(configuration.hostOrigin).host;
     void relay.handle(request, response).catch(() => response.destroy());
   });
-  const close = (reason: ConnectorFailure, graceMs = 1000): Promise<void> => {
+  const close = (reason: ConnectorFailure, graceMs = 1000, drainMs = 0): Promise<void> => {
     if (stopped) return stopped;
-    lifetime.abort(); relay.unpublish(); clearInterval(monitor); clearTimeout(expiry);
-    options.signal.removeEventListener('abort', aborted);
     stopped = (async () => {
+      if (drainMs > 0) {
+        const until = performance.now() + drainMs;
+        while (relay.activeRequests > 0 && performance.now() < until && !options.signal.aborted && !lifetime.signal.aborted) await Bun.sleep(250);
+      }
+      lifetime.abort(); relay.unpublish(); clearInterval(monitor); clearTimeout(expiry);
+      options.signal.removeEventListener('abort', aborted);
       await native?.stop(graceMs);
       server.closeAllConnections();
       if (server.listening) await new Promise<void>((resolve, reject) => server.close(e => e ? reject(e) : resolve()));
@@ -87,7 +93,7 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
     void stopped.then(() => closed.resolve(reason), () => closed.resolve(new ConnectorFailure('cleanup_failed', 'shutdown')));
     return stopped;
   };
-  const stop = (graceMs: number) => close(new ConnectorFailure('stopped', 'shutdown'), graceMs);
+  const stop = (graceMs: number, drainMs = 0) => close(new ConnectorFailure('stopped', 'shutdown'), graceMs, drainMs);
   const aborted = () => { void close(new ConnectorFailure('stopped', 'shutdown')).catch(() => {}); };
   const expiry = setTimeout(() => { void close(new ConnectorFailure('credential_expired', 'credential')).catch(() => {}); }, Math.max(0, expiresAtMonotonicMs - performance.now())); expiry.unref();
   options.signal.addEventListener('abort', aborted, { once: true });

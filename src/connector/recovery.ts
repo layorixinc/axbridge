@@ -9,6 +9,8 @@ interface RecoveryOptions {
   report(event: string, fields: Record<string, string | number>): void;
 }
 const delays = [2000, 4000, 8000, 16000] as const;
+/** Upper bound for serving in-flight predecessor requests; relay exchanges end by their own 120-second deadline. */
+const DRAIN_MS = 125_000;
 function pause(milliseconds: number, signal: AbortSignal): Promise<void> {
   return new Promise(resolve => {
     if (signal.aborted) { resolve(); return; }
@@ -34,6 +36,13 @@ function fields(reason: ConnectorFailure): Record<string, string | number> {
 export async function runConnectorRecovery(options: RecoveryOptions): Promise<void> {
   const { signal, report } = options;
   let session: ConnectorSession | undefined, reconnecting = false;
+  /** Retiring predecessors: drained in the background; a cancellation cuts the drain short and shutdown awaits them. */
+  const draining = new Set<Promise<void>>();
+  const retire = (predecessor: ConnectorSession) => {
+    const done = predecessor.stop(2000, DRAIN_MS).catch(() => { report('connection_failed', { code: 'cleanup_failed', phase: 'shutdown', generation: predecessor.assignment.generation }); })
+      .finally(() => { draining.delete(done); });
+    draining.add(done);
+  };
   async function stop() {
     const previous = session; session = undefined;
     if (previous) try { await previous.stop(2000); }
@@ -76,8 +85,7 @@ export async function runConnectorRecovery(options: RecoveryOptions): Promise<vo
           if (signal.aborted) { session = successor; await stop(); try { await predecessor.stop(2000); } catch { /* shutdown */ } return; }
           session = successor;
           report('ready', { bridgeId: successor.assignment.bridgeId, generation: successor.assignment.generation });
-          try { await predecessor.stop(2000); }
-          catch { report('connection_failed', { code: 'cleanup_failed', phase: 'shutdown', generation: predecessor.assignment.generation }); }
+          retire(predecessor);
         } catch (error) {
           const reason = connectorFailure(error, phase);
           if (successor) try { await successor.stop(2000); } catch { /* fall back to the predecessor shutdown below */ }
@@ -93,5 +101,5 @@ export async function runConnectorRecovery(options: RecoveryOptions): Promise<vo
         reconnecting = true;
       }
     }
-  } finally { await stop(); }
+  } finally { await stop(); await Promise.all([...draining]); }
 }

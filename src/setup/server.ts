@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import * as z from 'zod/v4';
 import { PublicationSchema } from '../mcp/publication';
-import { endpointSchema, identifier, jsonSafe } from '../mcp/policy';
+import { endpointSchema, identifier, jsonSafe, principalIdSchema } from '../mcp/policy';
 import { canvasSessionSchema } from '../adapters/axcanvas';
 import { isPublicOrigin } from '../config/endpoints';
 import { SetupError, type SetupBackend } from './contracts';
@@ -13,7 +13,9 @@ const origin = z.string().max(2048).refine(isPublicOrigin);
 const consent = z.literal(true), id = z.object({ id: z.uuid() }).strict();
 const schemas = {
   discover: z.object({ endpoint: endpointSchema, bearerToken: bearer.optional(), consent, profileId: z.uuid().optional() }).strict(),
-  adapt: z.object({ adapter: z.literal('axcanvas'), origin: z.string().max(2048), sessionId: canvasSessionSchema, allowWrites: z.boolean(), consent }).strict(),
+  adapt: z.object({ adapter: z.literal('axcanvas'), origin: z.string().max(2048), sessionId: canvasSessionSchema.optional(),
+    principals: z.record(principalIdSchema, canvasSessionSchema).refine(value => Object.keys(value).length > 0 && Object.keys(value).length <= 64).optional(), allowWrites: z.boolean(), consent }).strict()
+    .refine(value => (value.sessionId === undefined) !== (value.principals === undefined)),
   create: z.object({ displayName: z.string().trim().min(1).max(100), hostOrigin: origin, tunnelOrigin: origin, publication: PublicationSchema,
     passphrase: secret, confirmPassphrase: secret, enrollmentToken: z.string().regex(/^axenr1_[A-Za-z0-9_-]{43}$/),
     upstreamBearerToken: bearer.optional(), consent }).strict().refine(value => value.passphrase === value.confirmPassphrase),

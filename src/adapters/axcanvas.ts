@@ -35,14 +35,21 @@ async function callCanvas(origin: string, sessionId: string | undefined, tool: s
  let body: unknown; try { body = JSON.parse(Buffer.concat(parts, length).toString('utf8')); } catch { throw new Error('canvas_unavailable'); }
  return { status: response.status, body };
 }
-export async function buildAxcanvasPublication(options: { origin: string; sessionId: string; allowWrites: boolean; tools?: readonly string[]; signal: AbortSignal }): Promise<Publication> {
+export type AxcanvasBinding = { sessionId: string; principals?: undefined } | { principals: Record<string, string>; sessionId?: undefined };
+/** Owner-only: one literal session. Members: each host principal maps to one existing session; unknown principals are denied by the publication. */
+export async function buildAxcanvasPublication(options: AxcanvasBinding & { origin: string; allowWrites: boolean; tools?: readonly string[]; signal: AbortSignal }): Promise<Publication> {
  const endpoint = options.origin + '/api';
  let parsed: URL; try { parsed = new URL(options.origin); } catch { throw new Error('canvas_origin_rejected'); }
  if (parsed.origin !== options.origin || !localEndpoint(endpoint)) throw new Error('canvas_origin_rejected');
- const sessionId = canvasSessionSchema.parse(options.sessionId);
- const session = await callCanvas(options.origin, sessionId, 'graph_read', {}, options.signal);
- if (session.status === 404) throw new Error('canvas_session_not_found');
- if (session.status !== 200) throw new Error('canvas_unavailable');
+ const sessions = options.principals ? Object.values(options.principals) : [options.sessionId!];
+ if (!sessions.length || sessions.length > 64) throw new Error('canvas_principals_rejected');
+ for (const candidate of sessions) {
+  const sessionId = canvasSessionSchema.parse(candidate);
+  const session = await callCanvas(options.origin, sessionId, 'graph_read', {}, options.signal);
+  if (session.status === 404) throw new Error('canvas_session_not_found');
+  if (session.status !== 200) throw new Error('canvas_unavailable');
+ }
+ const sessionBinding = options.principals ? { fromPrincipal: 'sessionId' as const } : { literal: canvasSessionSchema.parse(options.sessionId) };
  const registry = registrySchema.safeParse((await callCanvas(options.origin, undefined, 'tools_list', {}, options.signal)).body);
  if (!registry.success) throw new Error('canvas_registry_rejected');
  const selected = options.tools ? new Set(options.tools) : undefined;
@@ -55,8 +62,9 @@ export async function buildAxcanvasPublication(options: { origin: string; sessio
    inputSchema: { type: 'object', additionalProperties: false, required: ['requestId', 'arguments'],
     properties: { requestId: { type: 'string', minLength: 1, maxLength: 256, description: 'Unique per request. Replay a successful request only with its exact original body.' }, arguments: input } },
    mapping: { kind: 'http', method: 'POST', path: '/agent/v1', pathParams: {}, query: {},
-    body: { requestId: { argument: 'requestId' }, arguments: { argument: 'arguments' }, tool: { literal: descriptor.name }, sessionId: { literal: sessionId }, actor: { literal: 'agent' } } } });
+    body: { requestId: { argument: 'requestId' }, arguments: { argument: 'arguments' }, tool: { literal: descriptor.name }, sessionId: sessionBinding, actor: { literal: 'agent' } } } });
  }
  if (!tools.length) throw new Error('canvas_tools_rejected');
- return parsePublication({ version: 1, mode: 'http', endpoint, allowWrites: options.allowWrites, tools });
+ return parsePublication({ version: 1, mode: 'http', endpoint, allowWrites: options.allowWrites, tools,
+  ...(options.principals ? { principals: Object.fromEntries(Object.entries(options.principals).map(([principal, sessionId]) => [principal, { sessionId }])) } : {}) });
 }

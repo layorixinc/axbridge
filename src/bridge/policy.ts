@@ -4,14 +4,18 @@ import type { BindingLease } from './ports';
 
 export type BridgeAccess = 'allowed' | 'forbidden' | 'unpublished' | 'unavailable';
 
+export interface BridgeMembership { isMember(bridgeId: string, principalId: string): boolean }
+
 /** Platform entry policy only; application document/tool authorization is separate. */
 export function evaluateBridgeAccess(
   registration: BridgeRegistration,
   lease: BindingLease | null,
   credential: CredentialLease,
   now: number,
+  members?: BridgeMembership,
 ): BridgeAccess {
-  if (credential.use !== 'agent' || credential.principal.id !== registration.ownerId
+  const admitted = credential.principal.id === registration.ownerId || Boolean(members?.isMember(registration.id, credential.principal.id));
+  if (credential.use !== 'agent' || !admitted
       || !credential.capabilities.includes('bridge:access') || !credential.bridgeIds.includes(registration.id)
       || credential.revoked.aborted || !Number.isFinite(credential.expiresAt) || credential.expiresAt <= now) {
     return 'forbidden';

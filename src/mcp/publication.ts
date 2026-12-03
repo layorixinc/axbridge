@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { Client, StreamableHTTPClientTransport, type CallToolResult, type Tool } from '@modelcontextprotocol/client';
-import { McpServer, createMcpHandler, WebStandardStreamableHTTPServerTransport, isLegacyRequest, fromJsonSchema } from '@modelcontextprotocol/server';
+import { McpServer, createMcpHandler, WebStandardStreamableHTTPServerTransport, isLegacyRequest, fromJsonSchema, type AuthInfo } from '@modelcontextprotocol/server';
 import { PublicationSchema, parsePublication, jsonSafe, localEndpoint, type Publication, type PublicationTool, type JsonValue } from './policy';
 export { PublicationSchema, type Publication } from './policy';
 export type DiscoveredTool = Pick<Tool, 'name' | 'description' | 'inputSchema' | 'outputSchema' | 'annotations'>;
@@ -85,7 +85,7 @@ function argumentValue(args: Record<string, unknown>, name: string) {
   if (!Object.hasOwn(args, name)) throw new Error('missing_mapped_argument');
   return args[name];
 }
-function requestFor(policy: Publication, tool: PublicationTool, args: Record<string, unknown>) {
+function requestFor(policy: Publication, tool: PublicationTool, args: Record<string, unknown>, principalId?: string) {
   if (tool.mapping.kind !== 'http') throw new Error('invalid_http_mapping');
   const map = tool.mapping, target = new URL(policy.endpoint), prefix = target.pathname.replace(/\/$/, '');
   const path = map.path.replace(/\{([A-Za-z_][A-Za-z0-9_.-]{0,63})\}/g, (_match, key: string) => {
@@ -97,7 +97,13 @@ function requestFor(policy: Publication, tool: PublicationTool, args: Record<str
   });
   target.pathname = prefix + path;
   if (target.origin !== new URL(policy.endpoint).origin || !target.pathname.startsWith(prefix + '/')) throw new Error('http_path_escape');
-  const bind = (binding: { argument: string } | { literal: JsonValue }) => 'argument' in binding ? argumentValue(args, binding.argument) : binding.literal;
+  const bind = (binding: { argument: string } | { literal: JsonValue } | { fromPrincipal: string }) => {
+    if ('argument' in binding) return argumentValue(args, binding.argument);
+    if ('literal' in binding) return binding.literal;
+    const entry = principalId === undefined ? undefined : policy.principals?.[principalId];
+    if (!entry || !Object.hasOwn(entry, binding.fromPrincipal)) throw new Error('tool_forbidden');
+    return entry[binding.fromPrincipal]!;
+  };
   for (const [key, binding] of Object.entries(map.query)) {
     const value = bind(binding);
     if (value !== null && !['string', 'number', 'boolean'].includes(typeof value)) throw new Error('invalid_query_argument');
@@ -106,8 +112,10 @@ function requestFor(policy: Publication, tool: PublicationTool, args: Record<str
   const body = Object.fromEntries(Object.entries(map.body).map(([key, binding]) => [key, bind(binding)]));
   return { target, method: map.method, body: ['GET', 'HEAD'].includes(map.method) ? undefined : JSON.stringify(body) };
 }
-async function httpCall(policy: Publication, tool: PublicationTool, args: Record<string, unknown>, signal: AbortSignal, token?: string): Promise<CallToolResult> {
-  const request = requestFor(policy, tool, args); // Invalid destination/binding is rejected before fetch.
+async function httpCall(policy: Publication, tool: PublicationTool, args: Record<string, unknown>, signal: AbortSignal, token?: string, principalId?: string): Promise<CallToolResult> {
+  let request: ReturnType<typeof requestFor>;
+  try { request = requestFor(policy, tool, args, principalId); } // Invalid destination/binding is rejected before fetch.
+  catch (error) { return errorResult(error instanceof Error && error.message === 'tool_forbidden' ? 'tool_forbidden' : 'invalid_tool_arguments'); }
   try {
     const response = await fetch(request.target, { method: request.method, body: request.body, redirect: 'error', proxy: false, signal,
       headers: { accept: 'application/json, text/plain', ...(request.body ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: 'Bearer ' + token } : {}) } });
@@ -132,6 +140,12 @@ export async function openPublication(options: { policy: Publication; bearerToke
   const authorization = 'Bearer ' + randomBytes(32).toString('base64url');
   type Session = { server: McpServer; transport: WebStandardStreamableHTTPServerTransport; used: number; close(): Promise<void> };
   const sessions = new Map<string, Session>(), sources = new Set<Awaited<ReturnType<typeof sourceClient>>>(), pending = new Set<Promise<McpServer>>();
+  /** Principal identity arrives only through the trusted relay header, never from MCP arguments or session IDs. */
+  const principalOf = (authInfo?: { extra?: Record<string, unknown> }) => { const value = authInfo?.extra?.principalId; return typeof value === 'string' && value ? value : undefined; };
+  const authFor = (request: Request): { authInfo: AuthInfo } | undefined => {
+    const principalId = request.headers.get('x-axbridge-principal');
+    return principalId ? { authInfo: { token: 'axbridge-relay', clientId: 'axbridge-relay', scopes: [], extra: { principalId } } } : undefined;
+  };
   const exchanges = new Set<AbortController>(); let closed = false;
   async function makeServer(requestSignal: AbortSignal, legacy: boolean) {
     const combined = AbortSignal.any([signal, requestSignal]); let upstream: Awaited<ReturnType<typeof sourceClient>> | undefined;
@@ -152,7 +166,7 @@ export async function openPublication(options: { policy: Publication; bearerToke
       async (args, context) => {
         if (closed || !tool.enabled || (tool.access === 'write' && !policy.allowWrites)) return errorResult('tool_forbidden');
         const callSignal = AbortSignal.any([signal, context.mcpReq.signal, AbortSignal.timeout(30000)]);
-        if (tool.mapping.kind === 'http') return httpCall(policy, tool, args, callSignal, options.bearerToken);
+        if (tool.mapping.kind === 'http') return httpCall(policy, tool, args, callSignal, options.bearerToken, principalOf(context.http?.authInfo));
         try {
           if (!upstream) return errorResult('upstream_unavailable');
           if (legacy) checkTools(policy, await listing(upstream.client, callSignal, options.bearerToken));
@@ -198,10 +212,10 @@ export async function openPublication(options: { policy: Publication; bearerToke
           let stopping: Promise<void> | undefined;
           session = { server, transport, used: Date.now(), close: () => stopping ??= server.close() };
           await server.connect(transport);
-          response = await transport.handleRequest(forwarded);
+          response = await transport.handleRequest(forwarded, authFor(request));
           if (!transport.sessionId) await session.close();
-        } else { session.used = Date.now(); response = await session.transport.handleRequest(forwarded); }
-      } else response = await modern.fetch(forwarded);
+        } else { session.used = Date.now(); response = await session.transport.handleRequest(forwarded, authFor(request)); }
+      } else response = await modern.fetch(forwarded, authFor(request));
       if (!response.body) return response;
       const reader = response.body.getReader();
       return new Response(new ReadableStream<Uint8Array>({ async pull(controller) {

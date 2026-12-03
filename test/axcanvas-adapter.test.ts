@@ -41,3 +41,16 @@ test('axcanvas adapter binds one approved session, preserves upstream conflicts 
   expect((await canvas.call(sessionId, 'graph_read', {})).result?.revision).toBe(1);
  } finally { await canvas.close(); }
 }, 60000);
+
+test('principal-bound adapter maps each principal to its own existing session and rejects unknown sessions', async () => {
+  const canvas = await isolatedCanvas(), signal = new AbortController().signal;
+  try {
+    const a = 'owner-' + crypto.randomUUID().slice(0, 8), b = 'member-' + crypto.randomUUID().slice(0, 8);
+    const pa = JSON.stringify(['https://issuer.example/auth', 'a']), pb = JSON.stringify(['https://issuer.example/auth', 'b']);
+    await canvas.call(a, 'session_open', { title: 'Owner canvas' }); await canvas.call(b, 'session_open', { title: 'Member canvas' });
+    await expect(buildAxcanvasPublication({ origin: canvas.origin, principals: { [pa]: a, [pb]: 'missing-' + crypto.randomUUID().slice(0, 8) }, allowWrites: false, signal })).rejects.toThrow('canvas_session_not_found');
+    const policy = await buildAxcanvasPublication({ origin: canvas.origin, principals: { [pa]: a, [pb]: b }, allowWrites: false, signal });
+    expect(policy.principals).toEqual({ [pa]: { sessionId: a }, [pb]: { sessionId: b } });
+    expect(policy.tools[0]!.mapping.kind === 'http' && policy.tools[0]!.mapping.body.sessionId).toEqual({ fromPrincipal: 'sessionId' });
+  } finally { await canvas.close(); }
+}, 60000);

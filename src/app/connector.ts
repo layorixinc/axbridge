@@ -10,7 +10,8 @@ export interface ConnectorSession {
   readonly ready: Promise<void>;
   /** Typed reason, resolved only after local process/relay cleanup. */
   readonly closed: Promise<ConnectorFailure>;
-  stop(graceMs: number): Promise<void>;
+  /** drainMs > 0 keeps serving in-flight relay requests (no new admissions arrive after promotion) until they end, the bound expires or the caller cancels. */
+  stop(graceMs: number, drainMs?: number): Promise<void>;
 }
 
 /** Composition port only; no fake enrollment or process implementation is provided. */

@@ -4,8 +4,9 @@ import { CredentialDefinitionSchema, CredentialRecordSchema, type CredentialCata
 import type { EnrollmentRepository } from '../connector/enrollment-records';
 import { createEnrollmentRepository } from './enrollments';
 import { createHostedGrantStore, type HostedGrantStore } from './hosted-grants';
+import { createMemberStore, type MemberStore } from './members';
 
-export interface CredentialStore extends CredentialCatalog { readonly enrollments: EnrollmentRepository; readonly hosted: HostedGrantStore }
+export interface CredentialStore extends CredentialCatalog { readonly enrollments: EnrollmentRepository; readonly hosted: HostedGrantStore; readonly members: MemberStore }
 
 const APPLICATION_ID = 0x41584352; // AXCR; independent from host metadata and vault locks.
 const columns = `credential_id AS credentialId, issuer, subject, token_id AS tokenId,
@@ -43,7 +44,7 @@ export function openCredentialStore(path: string): CredentialStore {
           revoked_at INTEGER CHECK(revoked_at IS NULL OR revoked_at BETWEEN 1 AND 9007199254740991),
           UNIQUE(issuer,subject,token_id)
         ) STRICT; PRAGMA application_id = ${APPLICATION_ID}; PRAGMA user_version = 1;`);
-      } else if (![1, 2, 3].includes(version) || application !== APPLICATION_ID) throw new Error('Unsupported credential database identity/version');
+      } else if (![1, 2, 3, 4].includes(version) || application !== APPLICATION_ID) throw new Error('Unsupported credential database identity/version');
       if (version < 2) {
         db.run(`CREATE TABLE enrollments (
           id TEXT PRIMARY KEY NOT NULL, token_hash TEXT UNIQUE NOT NULL, connector_id TEXT NOT NULL,
@@ -63,6 +64,11 @@ export function openCredentialStore(path: string): CredentialStore {
       ) STRICT;
       CREATE INDEX hosted_credentials_client ON hosted_credentials(client_id);
       PRAGMA user_version=3;`);
+      if (version < 4) db.run(`CREATE TABLE bridge_members (
+        bridge_id TEXT NOT NULL, principal_id TEXT NOT NULL, email TEXT NOT NULL,
+        created_at INTEGER NOT NULL, revoked_at INTEGER, PRIMARY KEY(bridge_id, principal_id)
+      ) STRICT;
+      PRAGMA user_version=4;`);
     }).immediate();
     const mode = db.query<{ journal_mode: string }, []>('PRAGMA journal_mode = WAL').get();
     if (mode?.journal_mode !== 'wal') throw new Error('Credential store requires WAL');
@@ -87,6 +93,6 @@ export function openCredentialStore(path: string): CredentialStore {
       revoke(credentialId) { guard(); return decode(revoke.get(Date.now(), id.parse(credentialId))); },
       close() { if (!closed) { closed = true; db.close(true); } },
     };
-    return Object.assign(catalog, { enrollments: createEnrollmentRepository(db, catalog), hosted: createHostedGrantStore(db, catalog, guard) });
+    return Object.assign(catalog, { enrollments: createEnrollmentRepository(db, catalog), hosted: createHostedGrantStore(db, catalog, guard), members: createMemberStore(db, guard) });
   } catch (error) { db.close(true); throw error; }
 }

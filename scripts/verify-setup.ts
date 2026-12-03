@@ -26,7 +26,12 @@ let writes = 0, httpWrites = 0, calls = 0;
 const handler = createMcpHandler(() => { const server = new McpServer({ name: 'setup-proof', version: '1' });
  server.registerTool('read', { description: 'Read disposable count', inputSchema: z.object({}), annotations: { readOnlyHint: true } }, () => ({ content: [{ type: 'text', text: String(writes) }], structuredContent: { writes } }));
  server.registerTool('write', { description: 'Commit one disposable write', inputSchema: z.object({ value: z.string() }) }, () => { writes++; return { content: [{ type: 'text', text: String(writes) }], structuredContent: { writes } }; });
- server.registerTool('hidden', { inputSchema: z.object({}) }, () => { calls++; return { content: [{ type: 'text', text: 'hidden' }] }; }); return server;
+ server.registerTool('hidden', { inputSchema: z.object({}) }, () => { calls++; return { content: [{ type: 'text', text: 'hidden' }] }; });
+ server.registerTool('slow', { description: 'Stream progress for N seconds', inputSchema: z.object({ seconds: z.number().int().min(1).max(110) }), annotations: { readOnlyHint: true } }, async ({ seconds }, context) => {
+  const token = context.mcpReq._meta?.progressToken; const started = Date.now();
+  for (let i = 1; i <= seconds; i++) { await Bun.sleep(1000); if (token !== undefined) await context.mcpReq.notify({ method: 'notifications/progress', params: { progressToken: token, progress: i, total: seconds } }); }
+  return { content: [{ type: 'text', text: 'slow-complete' }], structuredContent: { seconds, elapsedMs: Date.now() - started } };
+ }); return server;
 });
 const app = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) { const path = new URL(request.url).pathname;
  if (path === '/mcp') return handler.fetch(request);

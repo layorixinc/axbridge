@@ -32,6 +32,7 @@ async function fixture() {
     ownerSessionAccessToken: async headers => { if (!session(headers)) return null; calls++; requested.resolve(); await gate?.promise; return mint(ttl); },
     resetHostedClient: async () => { throw new Error('Unexpected hosted-client operation'); },
     disableHostedClient: async () => { throw new Error('Unexpected hosted-client operation'); },
+    createMember: async () => { throw new Error('Unexpected member operation'); },
   };
   const get = catalog.get;
   catalog.get = id => { const record = get(id); return restricted && record ? { ...record, bridgeIds: ['beta'] } : record; };
