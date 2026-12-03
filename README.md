@@ -4,7 +4,50 @@ Publish local applications through an authenticated gateway and an outbound conn
 
 ## Module structure and contracts
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. The Windows/Bun development host embeds Better Auth/SQLite, owner initialization/sign-in, scoped bearer issuance, management/enrollment/MCP routing and owned native transport. Actual public HTTPS/WSS and a separate Windows PC's connector/MCP passed isolated acceptance. Owner login/consent/client controls and code/PKCE/refresh/revocation are implemented. After bounded connector recovery, actual Claude web and ChatGPT Plugins completed OAuth and real MCP read/write/read against disposable data. The owner bridge-management console now also has actual public HTTPS/browser and separate-PC connector/MCP-read acceptance. These temporary fixtures were removed; continuous deployment, Codex Cloud execution and shipping-release acceptance are not claimed.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for module contracts and gates. The Windows host embeds Better Auth/SQLite, owner initialization/sign-in, scoped bearer issuance, management/enrollment/MCP routing and owned native transport. It runs from source with Bun or from the complete standalone executable below. Actual public HTTPS/WSS and a separate Windows PC's connector/MCP passed isolated acceptance. Owner login/consent/client controls and code/PKCE/refresh/revocation are implemented. After bounded connector recovery, actual Claude web and ChatGPT Plugins completed OAuth and real MCP read/write/read against disposable data. The owner bridge-management console also has actual public HTTPS/browser and separate-PC connector/MCP-read acceptance. Temporary fixtures were removed; continuous deployment, Codex Cloud execution and public shipping-release acceptance are not claimed.
+
+### Windows x64 standalone executable
+
+`dist/axbridge.exe` is a complete, unsigned local verification artifact. Copy **only that executable** to run either role; separately installed Bun, Node, frps/frpc, npm packages and application source are not runtime requirements. Windows PowerShell/.NET and a containing job permitting guardian breakaway are still required. Existing Cloudflare Tunnel configuration stays external and unchanged.
+
+```powershell
+.\axbridge.exe --version
+.\axbridge.exe --licenses
+.\axbridge.exe host --config C:/axbridge-private/host.json --init
+.\axbridge.exe host --config C:/axbridge-private/host.json
+.\axbridge.exe connector --config C:/axbridge-private/connector.json --init
+.\axbridge.exe connector --config C:/axbridge-private/connector.json
+```
+
+Use the existing role configuration fields, but **omit `asset`** for the standalone executable. External native-asset overrides are rejected. Source-mode configuration still requires its explicit `asset`. State directories are created on initialization; configuration files and their directory must already be owner-private, with the current Windows user's SID as owner and no other allow entries. Ordinary inherited default permissions may not satisfy that contract. For a new dedicated configuration directory/file, PowerShell can apply the same owner-only policy:
+
+```powershell
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+# Create a NEW dedicated directory; write your nonsecret JSON configuration there.
+# Run for the directory first, then for each new host.json/connector.json file:
+$path = 'C:/axbridge-private'
+$directory = (Get-Item -LiteralPath $path).PSIsContainer
+$acl = if ($directory) { New-Object System.Security.AccessControl.DirectorySecurity } else { New-Object System.Security.AccessControl.FileSecurity }
+$acl.SetOwner($sid)
+$acl.SetAccessRuleProtection($true, $false)
+$inheritance = if ($directory) { 'ContainerInherit,ObjectInherit' } else { 'None' }
+$acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', $inheritance, 'None', 'Allow')))
+Set-Acl -LiteralPath $path -AclObject $acl
+```
+
+Do not apply that snippet to an existing shared or unrelated directory. Never put vault passphrases, owner passwords or enrollment credentials in JSON, command arguments or environment variables. Use the existing hidden prompt, or explicitly select `--secrets-stdin` for a private bounded input pipe. One delivered executable does not mean one OS process or no extracted files: native engines/notices are materialized in the protected versioned cache; generated token/config files use the existing bounded owned-artifact lifecycle. A missing cache can be restored from embedded bytes; a corrupt cache is refused, not silently overwritten.
+
+Build prerequisites: Windows x64 Bun 1.4.2, `bun install --frozen-lockfile`, the official [frp 0.72.0 Windows archive](https://github.com/fatedier/frp/releases/download/v0.72.0/frp_0.72.0_windows_amd64.zip), and release-author-supplied runtime/native notice material:
+
+```sh
+bun run build:windows --frp-archive C:/build/frp.zip --notices C:/build/runtime-native-notices.txt --outfile dist/axbridge.exe
+```
+
+The archive must match SHA-256 `5197c1b69564089cdc229fc1260a0e25db1e722b1b7db45fe1542c3c43edf9ae`; validation precedes extraction. The builder refuses an existing output, embeds the authoritative vault worker and both native engines, collects installed production npm license texts, and disables dotenv/bunfig/tsconfig/package runtime autoload and build-time environment inlining. Build stdout records artifact/native/notice hashes. It never downloads runtime components or configures Cloudflare on launch.
+
+For this artifact, supplied material included Bun 1.4.2's [upstream license document](https://github.com/oven-sh/bun/blob/bun-v1.4.2/LICENSE.md) and 89 files collected with `github.com/google/go-licenses/v2@v2.0.1` using `go-licenses save ./cmd/frps ./cmd/frpc --save_path=<new directory>` in frp v0.72.0 source. Concatenate those saved files with their relative names and the Bun document into the supplied notice input; include any additional release-reviewed runtime/native material. The builder trusts that input; it does not certify completeness or legal compliance. Go assembly dependencies and frp's prebuilt web assets require separate redistribution review, and Bun documents static JavaScriptCore/LGPL relinking obligations. Code signing, redistributable source/relink material and public release approval remain gates; this unsigned private artifact is not legal clearance.
+
+Reproduce isolated executable acceptance with `bun scripts/verify-cli.ts --executable dist/axbridge.exe`; the **test controller** uses Bun, while copied host/connector processes run with no Bun/Node on PATH and no source/node_modules in their working directory. Actual browser proof uses `bun scripts/verify-owner-ui.ts --executable dist/axbridge.exe` with its existing private stdin packet. The user approved this isolated-runtime boundary rather than a fresh Windows installation. See [exact observed evidence](ARCHITECTURE.md#observed-windows-standalone-acceptance).
 
 ### Development CLI
 

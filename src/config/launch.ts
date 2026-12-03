@@ -4,11 +4,12 @@ import { isLocalEndpoint } from './endpoints';
 import { isBridgeId } from '../bridge/model';
 import { RouteLimitsSchema } from './host';
 import { privateDirectory, privatePaths, readPrivate } from '../secrets/vault-files';
+import { embeddedRelease } from '../runtime/embedded-release';
 
 const absolute = z.string().min(1).max(4096).refine(value => isAbsolute(value) && !value.includes('\0'));
 const endpoint = z.string().max(2048).url();
 const asset = z.object({ path: absolute, sha256: z.string().regex(/^[a-f0-9]{64}$/), noticesPath: absolute }).strict();
-const base = { stateDirectory: absolute, asset, development: z.boolean().default(false) };
+const base = { stateDirectory: absolute, asset: asset.optional(), development: z.boolean().default(false) };
 const host = z.object({ ...base, role: z.literal('host'), publicOrigin: endpoint,
   listenPort: z.number().int().min(1024).max(65535), controlPort: z.number().int().min(1024).max(65535),
   forwardPorts: z.array(z.number().int().min(1024).max(65535)).min(1).max(1024), limits: RouteLimitsSchema,
@@ -27,6 +28,8 @@ function safeUrl(value: string, development: boolean, originOnly = false) {
   } catch { return false; }
 }
 export const LaunchConfigSchema = z.discriminatedUnion('role', [host, connector]).superRefine((value, ctx) => {
+  if (embeddedRelease ? value.asset !== undefined : value.asset === undefined)
+    ctx.addIssue({ code: 'custom', message: 'Standalone uses embedded assets; source launch requires explicit protected assets' });
   const urls = value.role === 'connector' ? [value.issuer] : [];
   const origins = value.role === 'host' ? [value.publicOrigin] : [value.hostOrigin, value.tunnelOrigin];
   if (urls.some(url => !safeUrl(url, value.development)) || origins.some(url => !safeUrl(url, value.development, true))) ctx.addIssue({ code: 'custom', message: 'Explicit HTTPS trust or literal-loopback development required' });

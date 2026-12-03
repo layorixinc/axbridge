@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "bun src/main.ts",
+    "build:windows": "bun scripts/build-windows.ts",
     "test": "bun test test",
     "typecheck": "tsc --noEmit"
   },

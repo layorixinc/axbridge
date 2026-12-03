@@ -2,14 +2,25 @@ import { parseCommandLine } from './cli';
 import { readLaunchConfig } from './config/launch';
 import { readSecrets, shutdownInput } from './cli/input';
 import { status } from './app/launch-state';
+import { embeddedRelease } from './runtime/embedded-release';
 
-export async function run(args: string[]) {
+async function run(args: string[]) {
+  if (args.length === 1 && args[0] === '--licenses') {
+    if (!embeddedRelease) throw new Error('License bundle is available in the standalone artifact');
+    await new Promise<void>((resolve, reject) => process.stdout.write(embeddedRelease!.notices + '\n', error => error ? reject(error) : resolve()));
+    return;
+  }
+  if (args.length === 1 && args[0] === '--version') {
+    process.stdout.write(embeddedRelease ? `axbridge ${embeddedRelease.version} (Windows x64; Bun ${embeddedRelease.bunVersion}; frp ${embeddedRelease.frpVersion})\n`
+      : `axbridge development (Bun ${Bun.version})\n`); return;
+  }
   if (args.length === 1 && args[0] === '--help') {
-    process.stdout.write('axbridge development CLI (Bun, Windows)\n' +
+    process.stdout.write((embeddedRelease ? 'axbridge standalone CLI (Windows x64)\n' : 'axbridge development CLI (Bun, Windows)\n') +
       '  host|connector --config <private-json-path> [--init] [--secrets-stdin]\n' +
       'Secrets: hidden terminal input or one bounded JSON line on explicitly selected stdin.\n' +
       'Host --init initializes only; connector --init enrolls and connects.\n' +
       'Normal launch opens initialized state. Enter q or use Ctrl+C to stop.\n');
+    if (embeddedRelease) process.stdout.write('  --version | --licenses\nNative engines and vault worker are embedded. Omit asset from configuration.\n');
     return;
   }
   if (process.platform !== 'win32') throw new Error('Launcher forced-parent cleanup requires supported Windows runtime');
@@ -23,7 +34,5 @@ export async function run(args: string[]) {
     else { const { launchConnector } = await import('./app/launch-connector'); await launchConnector(config, secrets, command.init, controller.signal); }
   } finally { dispose(); }
 }
-if (import.meta.main) {
-  try { await run(process.argv.slice(2)); process.exit(0); }
-  catch { status('failed', { code: 'launch_failed' }); process.exit(1); }
-}
+try { await run(process.argv.slice(2)); process.exit(0); }
+catch { status('failed', { code: 'launch_failed' }); process.exit(1); }

@@ -10,8 +10,17 @@ import { privateDirectory, writePrivate } from '../src/secrets/vault-files';
 import { digest } from '../src/runtime/assets';
 import { freePort, until, portClosed } from '../src/tunnel/native-http';
 
-const { values } = parseArgs({ args: process.argv.slice(2), strict: true, allowPositionals: false, options: { 'frp-dir': { type: 'string' } } });
-if (!values['frp-dir'] || process.platform !== 'win32') throw new Error('Verified Windows --frp-dir required');
+const { values } = parseArgs({ args: process.argv.slice(2), strict: true, allowPositionals: false,
+  options: { 'frp-dir': { type: 'string' }, executable: { type: 'string' } } });
+if (process.platform !== 'win32' || Boolean(values['frp-dir']) === Boolean(values.executable))
+  throw new Error('Exactly one of verified Windows --frp-dir or --executable is required');
+const executable = values.executable ? resolve(values.executable) : undefined;
+const runtimeEnvironment: NodeJS.ProcessEnv = { ...process.env };
+if (executable) {
+  runtimeEnvironment.PATH = [join(process.env.SystemRoot ?? 'C:\\Windows', 'System32'),
+    join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0')].join(';');
+  for (const name of Object.keys(runtimeEnvironment)) if (/^(BUN_|NODE_)/i.test(name)) delete runtimeEnvironment[name];
+}
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity }), lines = input[Symbol.asyncIterator]();
 const first = await lines.next();
 if (first.done || first.value.length > 16384) throw new Error('Private stdin packet required');
@@ -22,7 +31,9 @@ const children: Array<{ child: ReturnType<typeof Bun.spawn>; events: Array<{ eve
 const report = (value: object) => console.log(JSON.stringify(value));
 let app: ReturnType<typeof Bun.serve> | undefined;
 async function launch(role: 'host' | 'connector', file: string, secrets: object, initialize = false) {
-  const child = Bun.spawn([process.execPath, resolve('src/main.ts'), role, '--config', file, '--secrets-stdin', ...(initialize ? ['--init'] : [])], { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
+  const child = Bun.spawn([...(executable ? [executable] : [process.execPath, resolve('src/main.ts')]),
+    role, '--config', file, '--secrets-stdin', ...(initialize ? ['--init'] : [])],
+    { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: runtimeEnvironment, cwd: executable ? root : undefined });
   const events: Array<{ event: string; generation?: number }> = [];
   let failure: unknown;
   const read = async (stream: ReadableStream<Uint8Array>, structured: boolean) => {
@@ -51,15 +62,16 @@ async function launch(role: 'host' | 'connector', file: string, secrets: object,
 }
 try {
   const directory = await privateDirectory(join(root, 'config'), true), assets = await privateDirectory(join(root, 'assets'), true);
-  for (const name of ['frps.exe', 'frpc.exe', 'LICENSE']) await writePrivate(join(assets, name), await readFile(join(resolve(values['frp-dir']!), name)));
+  if (!executable) for (const name of ['frps.exe', 'frpc.exe', 'LICENSE']) await writePrivate(join(assets, name), await readFile(join(resolve(values['frp-dir']!), name)));
   const hostFile = join(directory, 'host.json');
   await writePrivate(hostFile, Buffer.from(JSON.stringify({ role: 'host', stateDirectory: join(root, 'host-state'), development: true, publicOrigin: origin, listenPort: port, controlPort, forwardPorts: [forwardPort], ownerBridgeIds: ['alpha', 'beta'],
-    asset: { path: join(assets, 'frps.exe'), noticesPath: join(assets, 'LICENSE'), sha256: digest(await readFile(join(assets, 'frps.exe'))) }, identity: { ownerEmail: 'ui-owner@axbridge.invalid', connectorTtlSeconds: 600 }, limits: { maxConcurrent: 4, maxBodyBytes: 65536, maxDurationMs: 30000 } })));
+    ...(!executable ? { asset: { path: join(assets, 'frps.exe'), noticesPath: join(assets, 'LICENSE'), sha256: digest(await readFile(join(assets, 'frps.exe'))) } } : {}),
+    identity: { ownerEmail: 'ui-owner@axbridge.invalid', connectorTtlSeconds: 600 }, limits: { maxConcurrent: 4, maxBodyBytes: 65536, maxDurationMs: 30000 } })));
   await launch('host', hostFile, { passphrase: packet.passphrase, confirmPassphrase: packet.passphrase, ownerPassword: packet.ownerPassword }, true);
   await launch('host', hostFile, { passphrase: packet.passphrase });
   const handler = createMcpHandler(() => { const server = new McpServer({ name: 'owner-ui-proof', version: '1.0.0' }); server.registerTool('read_nonce', { description: 'Read a disposable owner UI proof nonce.', inputSchema: z.object({}), annotations: { readOnlyHint: true } }, () => ({ content: [{ type: 'text', text: nonce }] })); return server; });
   app = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: request => handler.fetch(request) });
-  report({ event: 'owner-ui-ready', origin, email: 'ui-owner@axbridge.invalid', nonce });
+  report({ event: 'owner-ui-ready', origin, email: 'ui-owner@axbridge.invalid', nonce, standalone: Boolean(executable) });
   for (;;) {
     const next = await lines.next(); if (next.done || next.value.trim() === 'q') break;
     const command = z.object({ command: z.literal('connect'), enrollmentToken: z.string().regex(/^axenr1_[A-Za-z0-9_-]{43}$/) }).strict().parse(JSON.parse(next.value));
@@ -67,7 +79,7 @@ try {
     const endpoint = `http://127.0.0.1:${app.port}/mcp`, connectorFile = join(directory, 'connector.json');
     await writePrivate(connectorFile, Buffer.from(JSON.stringify({ role: 'connector', stateDirectory: join(root, 'connector-state'), development: true,
       hostOrigin: origin, tunnelOrigin: `http://127.0.0.1:${controlPort}`, issuer: origin + '/auth', localEndpoint: endpoint,
-      asset: { path: join(assets, 'frpc.exe'), noticesPath: join(assets, 'LICENSE'), sha256: digest(await readFile(join(assets, 'frpc.exe'))) } })));
+      ...(!executable ? { asset: { path: join(assets, 'frpc.exe'), noticesPath: join(assets, 'LICENSE'), sha256: digest(await readFile(join(assets, 'frpc.exe'))) } } : {}) })));
     await launch('connector', connectorFile, { passphrase: packet.connectorPassphrase, confirmPassphrase: packet.connectorPassphrase, enrollmentToken: command.enrollmentToken, approvedEndpoint: endpoint }, true);
     report({ event: 'owner-ui-connector-ready' });
   }

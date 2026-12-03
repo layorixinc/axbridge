@@ -2,8 +2,9 @@ import { dirname, join } from 'node:path';
 import { readdir } from 'node:fs/promises';
 import * as z from 'zod/v4';
 import type { LaunchConfig } from '../config/launch';
-import { createNativeAssets } from '../runtime/assets';
+import { createNativeAssets, type NativeAssetEntry } from '../runtime/assets';
 import { privateDirectory, privatePaths, readPrivate, writePrivate } from '../secrets/vault-files';
+import { embeddedRelease } from '../runtime/embedded-release';
 
 export async function stateDirectory(config: LaunchConfig, initialize: boolean) {
   const state = await privateDirectory(config.stateDirectory, initialize);
@@ -22,12 +23,22 @@ export async function markInitialized(state: string, role: LaunchConfig['role'])
   await writePrivate(join(state, 'initialized.json'), new TextEncoder().encode(JSON.stringify({ version: 1, role })));
 }
 export async function launchAssets(config: LaunchConfig) {
-  for (const directory of new Set([dirname(config.asset.path), dirname(config.asset.noticesPath)])) await privateDirectory(directory, false);
-  await privatePaths([config.asset.path, config.asset.noticesPath]);
-  const bytes = await readPrivate(config.asset.path, 256 * 1024 * 1024), notices = new TextDecoder().decode(await readPrivate(config.asset.noticesPath, 65536));
-  const assets = await createNativeAssets({ directory: join(config.stateDirectory, 'native-cache'), entries: [{
-    engine: config.role === 'host' ? 'frps' : 'frpc', version: '0.72.0', sha256: config.asset.sha256, bytes, notices,
-  }] });
+  const engine = config.role === 'host' ? 'frps' : 'frpc';
+  let entry: NativeAssetEntry;
+  if (embeddedRelease) {
+    if (config.asset) throw new Error('Standalone native asset overrides are forbidden');
+    const native = embeddedRelease.native[engine];
+    entry = { engine, version: embeddedRelease.frpVersion, sha256: native.sha256,
+      bytes: new Uint8Array(await Bun.file(native.path).arrayBuffer()), notices: embeddedRelease.notices };
+  } else {
+    const asset = config.asset;
+    if (!asset) throw new Error('Source launch requires protected native assets');
+    for (const directory of new Set([dirname(asset.path), dirname(asset.noticesPath)])) await privateDirectory(directory, false);
+    await privatePaths([asset.path, asset.noticesPath]);
+    entry = { engine, version: '0.72.0', sha256: asset.sha256, bytes: await readPrivate(asset.path, 256 * 1024 * 1024),
+      notices: new TextDecoder().decode(await readPrivate(asset.noticesPath, 65536)) };
+  }
+  const assets = await createNativeAssets({ directory: join(config.stateDirectory, 'native-cache'), entries: [entry] });
   await assets.resolve(config.role === 'host' ? 'frps' : 'frpc');
   return assets;
 }

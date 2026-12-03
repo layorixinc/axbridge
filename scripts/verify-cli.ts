@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseArgs } from 'node:util';
@@ -15,13 +15,20 @@ import { pauseOwnedProcess } from './fixtures/owned-process-pause';
 
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 const { values } = parseArgs({ args: process.argv.slice(2), strict: true, allowPositionals: false,
-  options: { 'frp-dir': { type: 'string' }, 'allow-public-test': { type: 'boolean', default: false }, 'recovery-test': { type: 'boolean', default: false }, 'operations-test': { type: 'boolean', default: false } } });
-if (!values['frp-dir'] || process.platform !== 'win32') throw new Error('Windows and --frp-dir with verified frp 0.72.0 are required');
+  options: { 'frp-dir': { type: 'string' }, executable: { type: 'string' }, 'allow-public-test': { type: 'boolean', default: false }, 'recovery-test': { type: 'boolean', default: false }, 'operations-test': { type: 'boolean', default: false } } });
+if ((!values['frp-dir'] && !values.executable) || process.platform !== 'win32') throw new Error('Windows and --frp-dir or --executable are required');
+if (values.executable && (values['frp-dir'] || values['allow-public-test'] || values['recovery-test'] || values['operations-test']))
+  throw new Error('Standalone acceptance is isolated and cannot combine source/public/fault-preload modes');
 const publicTest = values['allow-public-test'];
 const recoveryTest = values['recovery-test'];
 const operationsTest = values['operations-test'];
 if (operationsTest && (publicTest || recoveryTest)) throw new Error('Operational proof is isolated loopback-only and cannot combine modes');
-const release = resolve(values['frp-dir']), root = await mkdtemp(join(tmpdir(), 'axbridge-cli-proof-'));
+const release = values['frp-dir'] ? resolve(values['frp-dir']) : undefined, root = await mkdtemp(join(tmpdir(), 'axbridge-cli-proof-'));
+const standalone = values.executable ? resolve(values.executable) : undefined;
+const isolatedDirectory = join(root, 'standalone'), isolatedExecutable = join(isolatedDirectory, 'axbridge.exe');
+const isolatedEnv: NodeJS.ProcessEnv = { ...process.env, PATH: [join(process.env.SystemRoot ?? 'C:\\Windows', 'System32'),
+  join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0')].join(';') };
+for (const name of Object.keys(isolatedEnv)) if (/^(BUN_|NODE_)/i.test(name)) delete isolatedEnv[name];
 const sensitive: string[] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
 const [ownerPassword, hostPassphrase, connectorPassphrase] = sensitive as [string, string, string];
 const children: ReturnType<typeof Bun.spawn>[] = [], output: string[] = [];
@@ -40,9 +47,11 @@ async function forceParent(child: ReturnType<typeof Bun.spawn>) {
 }
 function launch(config: string, packet?: object, initialize = false) {
   const isConnector = basename(config).startsWith('connector');
-  const child = Bun.spawn([process.execPath, ...(isConnector && recoveryTest ? ['--preload', resolve(import.meta.dir, 'fixtures/connector-status-outage.ts')] : []),
-    main, isConnector ? 'connector' : 'host', '--config', config, '--secrets-stdin', ...(initialize ? ['--init'] : [])],
-    { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: { ...process.env, AXBRIDGE_RECOVERY_TRIGGER: join(root, 'config/status-outage.once') } });
+  const argv = standalone ? [isolatedExecutable] : [process.execPath,
+    ...(isConnector && recoveryTest ? ['--preload', resolve(import.meta.dir, 'fixtures/connector-status-outage.ts')] : []), main];
+  const child = Bun.spawn([...argv, isConnector ? 'connector' : 'host', '--config', config, '--secrets-stdin', ...(initialize ? ['--init'] : [])],
+    { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', cwd: standalone ? isolatedDirectory : undefined,
+      env: standalone ? isolatedEnv : { ...process.env, AXBRIDGE_RECOVERY_TRIGGER: join(root, 'config/status-outage.once') } });
   children.push(child);
   const unlock = (value: object) => { child.stdin.write(JSON.stringify(value) + '\n'); child.stdin.flush(); };
   if (packet) unlock(packet);
@@ -86,12 +95,27 @@ async function noArtifacts(state: string) {
 }
 try {
   const configDirectory = await privateDirectory(join(root, 'config'), true), assetDirectory = await privateDirectory(join(root, 'assets'), true);
+  if (standalone) {
+    await privateDirectory(isolatedDirectory, true);
+    const bytes = await readFile(standalone); await writePrivate(isolatedExecutable, bytes);
+    assert(digest(await readFile(isolatedExecutable)) === digest(bytes), 'Isolated executable copy changed');
+    const where = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'where.exe');
+    for (const name of ['bun', 'node']) {
+      const check = Bun.spawn([where, name], { env: isolatedEnv, cwd: isolatedDirectory, stdout: 'ignore', stderr: 'ignore' });
+      assert(await check.exited !== 0, 'Developer runtime remains on isolated PATH: ' + name);
+    }
+    const poison = join(root, 'unexpected-preload.ts');
+    await writeFile(poison, 'throw new Error("Unexpected runtime autoload executed");');
+    await writeFile(join(isolatedDirectory, 'bunfig.toml'), 'preload = [' + JSON.stringify(poison.replaceAll('\\', '/')) + ']\n');
+    await writeFile(join(isolatedDirectory, '.env'), 'BUN_OPTIONS=--preload=' + poison.replaceAll('\\', '/') + '\n');
+    passed('standalone-copied-without-source-node-modules-or-runtime-on-path');
+  }
   const source = async (engine: string) => {
-    const bytes = await readFile(join(release, engine + '.exe')), binary = join(assetDirectory, engine + '.exe'), notice = join(assetDirectory, engine + '.NOTICE');
-    await writePrivate(binary, bytes); await writePrivate(notice, await readFile(join(release, 'LICENSE')));
+    const bytes = await readFile(join(release!, engine + '.exe')), binary = join(assetDirectory, engine + '.exe'), notice = join(assetDirectory, engine + '.NOTICE');
+    await writePrivate(binary, bytes); await writePrivate(notice, await readFile(join(release!, 'LICENSE')));
     return { path: binary, sha256: digest(bytes), noticesPath: notice };
   };
-  const frps = await source('frps'), frpc = await source('frpc');
+  const frps = standalone ? undefined : await source('frps'), frpc = standalone ? undefined : await source('frpc');
   // The actual host process owns the issuer; no Node/Java/standalone issuer fixture participates.
   const publicPort = publicTest ? 18080 : await freePort(), controlPort = publicTest ? 17000 : await freePort(), forwardPort = await freePort();
   const publicOrigin = publicTest ? 'https://axbridge.axsdk.ai' : `http://127.0.0.1:${publicPort}`;
@@ -105,8 +129,18 @@ try {
   const initialized = launch(hostFile, { passphrase: hostPassphrase, confirmPassphrase: hostPassphrase, ownerPassword }, true);
   await initialized.exited(0); assert(await portClosed(publicPort) && await portClosed(controlPort), 'Host init unexpectedly served traffic');
   const wrong = launch(hostFile, { passphrase: 'incorrect-synthetic-passphrase' }); await wrong.exited(1);
-  const badHashFile = join(configDirectory, 'host-bad-hash.json'); await writePrivate(badHashFile, Buffer.from(JSON.stringify({ ...hostConfig, asset: { ...frps, sha256: '0'.repeat(64) } })));
+  const badHashFile = join(configDirectory, 'host-bad-hash.json');
+  await writePrivate(badHashFile, Buffer.from(JSON.stringify({ ...hostConfig,
+    asset: standalone ? { path: isolatedExecutable, sha256: digest(await readFile(isolatedExecutable)), noticesPath: isolatedExecutable }
+      : { ...frps!, sha256: '0'.repeat(64) } })));
   await launch(badHashFile, { passphrase: hostPassphrase }).exited(1);
+  if (standalone) {
+    const cache = join(hostState, 'native-cache', 'frps-0.72.0.exe');
+    await appendFile(cache, Buffer.from([0]));
+    await launch(hostFile, { passphrase: hostPassphrase }).exited(1);
+    await rm(cache);
+    passed('standalone-external-override-and-corrupt-cache-denied');
+  }
   assert(await portClosed(publicPort) && await portClosed(controlPort), 'Failed host startup exposed a listener'); passed('explicit-init-wrong-passphrase-and-corrupt-asset-denial');
   let host = launch(hostFile, { passphrase: hostPassphrase }); await host.event('listening');
   await launch(hostFile, { passphrase: hostPassphrase }).exited(1); passed('duplicate-host-launch-denied');
@@ -334,10 +368,9 @@ try {
   assert(await portClosed(publicPort) && await portClosed(controlPort), 'Owned CLI listeners survived shutdown');
   const diagnostics = output.join(''); for (const secret of sensitive) assert(!diagnostics.includes(secret), 'Secret leaked into CLI diagnostics');
   passed('cli-restart-policy-unpublish-and-secret-free-diagnostics');
-  console.log(JSON.stringify({ test: 'summary', passed: true, publicHttpsWss: publicTest, recoveryTest, operationsTest, samePhysicalPc: true, commits: count(), commitCalls }));
+  console.log(JSON.stringify({ test: 'summary', passed: true, standalone: Boolean(standalone), publicHttpsWss: publicTest, recoveryTest, operationsTest, samePhysicalPc: true, commits: count(), commitCalls }));
 } catch (error) {
   console.error(JSON.stringify({ test: 'failure-status-trace', observedAt: Date.now(), traces,
-    issuance: output.join('').split('\n').filter(line => line.startsWith('{"diagnostic":"owner-issuance"')).slice(-20),
     state: await inspectFailure?.().catch(() => ({ inspection: 'failed' })) }));
   throw error;
 } finally {
