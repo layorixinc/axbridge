@@ -47,7 +47,7 @@ export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket
     const enrollmentService = createEnrollmentService({ catalog: credentials, enrollments: credentials.enrollments,
       authority, bridges: hosts.bridges, vault, issuer: embedded.identity.connectors });
     const enrollment = createEnrollmentServer({ service: enrollmentService, publicOrigin: config.publicOrigin, allowLoopbackHttp: config.development }); resources.push(() => enrollment.close());
-    ownerManagement = createOwnerManagement({ publicOrigin: config.publicOrigin, bridgeIds: config.ownerBridgeIds, publication, enrollment: enrollmentService, issue: policy.issue });
+    ownerManagement = createOwnerManagement({ publicOrigin: config.publicOrigin, bridgeIds: config.ownerBridgeIds, publication, enrollment: enrollmentService, issue: policy.management });
     const gateway = await startHostGateway({ role: 'host', publicOrigin: config.publicOrigin, listen: { hostname: '127.0.0.1', port: 0 },
       stateDirectory: state, limits: config.limits }, { bridges: hosts.bridges, bindings: native.bindings, credentials: authority }); resources.push(() => gateway.close());
     listener.activate({ gateway: `http://127.0.0.1:${gateway.address.port}`, management: management.url, enrollment: enrollment.url, bindings: native.controlUrl });

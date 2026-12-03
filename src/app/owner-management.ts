@@ -3,6 +3,7 @@ import type { PublicationService } from '../bridge/service';
 import { PublicationError } from '../bridge/publications';
 import type { EnrollmentService } from '../connector/enrollment-service';
 import { EnrollmentError } from '../connector/enrollment-records';
+import { IdentityGrantError } from '../identity/token-response';
 
 export type OwnerManagement = (request: Request) => Promise<Response>;
 
@@ -73,6 +74,11 @@ export function createOwnerManagement(options: {
       }
       return json({ code: 'not_found' }, 404);
     } catch (error) {
+      if (error instanceof IdentityGrantError) {
+        const response = json({ code: error.code }, error.status);
+        if (error.retryAfterSeconds !== undefined) response.headers.set('retry-after', String(error.retryAfterSeconds));
+        return response;
+      }
       if (error instanceof PublicationError || error instanceof EnrollmentError) return json({ code: error.code,
         ...(error instanceof EnrollmentError && error.operationId ? { operationId: error.operationId } : {}) }, error.status);
       if (error instanceof SyntaxError || error instanceof z.ZodError) return json({ code: 'invalid_owner_request' }, 400);

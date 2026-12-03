@@ -33,7 +33,7 @@ test('browser management enforces owner session, origin, durable CAS and secret-
       portClosed: async () => true, withdrawalTimeoutMs: 50 }); cleanup.push(() => bindings.invalidateAll());
     const publication = createPublicationService({ bridges: hosts.bridges, operations: hosts.publications, bindings, credentials: authority }); cleanup.push(() => publication.close());
     const enrollment = createEnrollmentService({ catalog, enrollments: catalog.enrollments, authority, bridges: hosts.bridges, vault, issuer: identity.connectors });
-    const management = createOwnerManagement({ publicOrigin: origin, bridgeIds: ['alpha'], publication, enrollment, issue: policy.issue });
+    const management = createOwnerManagement({ publicOrigin: origin, bridgeIds: ['alpha'], publication, enrollment, issue: policy.management });
     let ready = false;
     const server = startHostIdentityServer({ publicOrigin: origin, identity, policy, ready: () => ready, management: () => management }); cleanup.push(() => server.close());
     const listener = await startHostListener({ publicOrigin: origin, port, identity: server.url }); cleanup.push(() => listener.close());
@@ -58,6 +58,10 @@ test('browser management enforces owner session, origin, durable CAS and secret-
     expect(reconciled.status).toBe(200);
     expect(await reconciled.json()).toMatchObject({ operationId: createdReceipt.operationId, phase: 'applied' });
     expect(hosts.bridges.get('alpha')?.revision).toBe(1);
+    for (let read = 0; read < 40; read++) {
+      const response = await fetch(origin + '/owner/operations/' + createdReceipt.operationId, { headers: { cookie } });
+      expect(response.status).toBe(200); await response.body?.cancel();
+    }
     expect((await post('/owner/bridges', { ...command, requestId: crypto.randomUUID(), bridgeId: 'beta' })).status).toBe(403);
     expect((await post('/owner/bridges/alpha/publication', { ...command, requestId: crypto.randomUUID(), bridgeId: 'beta', expectedRevision: 1, desiredState: 'published' })).status).toBe(400);
     const publish = { ...command, requestId: crypto.randomUUID(), expectedRevision: 1, desiredState: 'published' };
@@ -79,6 +83,17 @@ test('browser management enforces owner session, origin, durable CAS and secret-
     await expect(enrollment.redeem(invitation.enrollmentToken)).rejects.toMatchObject({ status: 409 });
     expect((await fetch(origin + '/owner/bridges?token=private', { headers: { cookie } })).status).toBe(400);
     expect((await fetch(origin + '/owner/bridges', { headers: { cookie, origin: 'https://attacker.invalid' } })).status).toBe(403);
+    let limited: Response | undefined;
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const response = await post('/owner/access-token', {});
+      if (response.status === 429) { limited = response; break; }
+      expect(response.status).toBe(200); await response.body?.cancel();
+    }
+    expect(limited?.status).toBe(429);
+    expect(Number(limited!.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(await limited!.json()).toEqual({ code: 'identity_token_rate_limited' });
+    const stillReadable = await fetch(origin + '/owner/operations/' + createdReceipt.operationId, { headers: { cookie } });
+    expect(stillReadable.status).toBe(200); await stillReadable.body?.cancel();
     const logout = await post('/auth/sign-out', {}); expect(logout.ok).toBe(true);
     expect((await post('/owner/enrollments', { ...command, requestId: crypto.randomUUID(), ttlSeconds: 120 })).status).toBe(401);
     expect((await fetch(origin + '/owner/bridges', { headers: { cookie } })).status).toBe(401);

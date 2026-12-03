@@ -12,6 +12,7 @@ import { isCredentialIssuer } from './records';
 import { IssuerClientSchema } from '../connector/enrollment-records';
 import { IssuerProvisionError, type ConnectorIssuer } from '../connector/issuer';
 import { HostedClientProfileSchema, HOSTED_SCOPES, hostedAuthorizationQuery, type HostedClientProfile, type HostedClientInfo, type HostedConsent } from './hosted-contracts';
+import { readIdentityToken } from './token-response';
 
 const configuration = z.object({ directory: z.string().min(1), issuer: z.string().max(2048).refine(isCredentialIssuer),
   secret: z.string().min(32).max(4096), owner: z.object({ email: z.email().max(254), password: z.string().min(12).max(128) }).strict(),
@@ -104,10 +105,7 @@ export async function openBetterAuthIdentity(input: BetterAuthIdentityOptions) {
         headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({
           grant_type: 'client_credentials', client_id: client.clientId, client_secret: client.clientSecret, resource, scope,
         }) }));
-      if (!response.ok) { await response.body?.cancel(); throw new Error('Identity token issuance failed'); }
-      const result = z.object({ access_token: z.string().min(1).max(16384), token_type: z.literal('Bearer') }).safeParse(await response.json());
-      if (!result.success) throw new Error('Invalid identity token response');
-      return result.data.access_token;
+      return readIdentityToken(response);
     };
     const createClient = async (headers: Headers, resource: string, scopes: string[], name: string) => {
       const result = await auth.api.adminCreateOAuthClient({ headers, body: { client_name: name,

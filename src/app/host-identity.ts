@@ -10,11 +10,15 @@ import { HOSTED_CLIENT_PROFILES, HOSTED_SCOPES, hostedAuthorizationQuery } from 
 import { loginPage, consentPage, accessPage, authCss, authJs, authHtml } from '../ui/auth';
 import type { OwnerManagement } from './owner-management';
 import { managementPage, managementCss, managementJs } from '../ui/management';
+import { IdentityGrantError } from '../identity/token-response';
+import type { CredentialRecord } from '../identity/records';
 
 const bootstrapRef = 'host:embedded-identity';
 const bootstrapSchema = z.object({ secret: z.string().min(32).max(4096), password: z.string().min(12).max(128),
   reviewed: z.string().min(1).max(32768) }).strict();
 type Identity = Awaited<ReturnType<typeof openBetterAuthIdentity>>;
+type OwnerPolicyIdentity = Pick<Identity, 'issuer' | 'ownerSubject' | 'hostedClients' | 'hostedResources'
+  | 'isOwnerSession' | 'ownerAccessToken' | 'ownerSessionAccessToken' | 'resetHostedClient' | 'disableHostedClient'>;
 
 export async function openHostIdentity(config: HostLaunchConfig, state: string, vault: SecretStore, initialize: boolean, ownerPassword?: string) {
   const reviewed = JSON.stringify({ origin: config.publicOrigin, email: config.identity.ownerEmail, bridges: config.ownerBridgeIds });
@@ -51,12 +55,39 @@ export async function openHostIdentity(config: HostLaunchConfig, state: string, 
 }
 
 /** Only framework-authenticated owner flows can durably promote issuer evidence into bridge policy. */
-export async function createHostTokenPolicy(identity: Identity, authority: CredentialAuthority, catalog: CredentialStore, bridgeIds: readonly string[]) {
+export async function createHostTokenPolicy(identity: OwnerPolicyIdentity, authority: CredentialAuthority, catalog: CredentialStore, bridgeIds: readonly string[]) {
   const pinned = await authority.inspectIssuerToken('agent', await identity.ownerAccessToken());
   if (!pinned?.client_id || !['bridge:manage', 'bridge:access'].every(scope => pinned.scope.split(/\s+/).includes(scope)))
     throw new Error('Owner bootstrap issuer evidence rejected');
   const owner = { issuer: pinned.iss, subject: pinned.sub };
   const resources = new Map(bridgeIds.map(id => [new URL(identity.issuer).origin + bridgePath(id), id]));
+  const reviewedBridges = new Set(bridgeIds);
+  const mint = async (headers: Headers, previous?: CredentialRecord) => {
+    const accessToken = await identity.ownerSessionAccessToken(headers);
+    if (!accessToken) return null;
+    const evidence = await authority.inspectIssuerToken('agent', accessToken);
+    if (!evidence || evidence.iss !== pinned.iss || evidence.sub !== pinned.sub || evidence.client_id !== pinned.client_id
+      || evidence.aud !== pinned.aud || !['bridge:manage', 'bridge:access'].every(scope => evidence.scope.split(/\s+/).includes(scope)))
+      throw new Error('Owner issuance identity changed');
+    if (!await identity.isOwnerSession(headers)) return null;
+    if (previous) checkRecord(previous);
+    const record = catalog.register({ credentialId: crypto.randomUUID(), issuer: evidence.iss, subject: evidence.sub, tokenId: evidence.jti,
+      owner, use: 'agent', audience: evidence.aud, capabilities: ['bridge:manage', 'bridge:access'], bridgeIds: [...reviewedBridges], expiresAt: evidence.exp * 1000 });
+    return { record, grant: { access_token: accessToken, token_type: 'Bearer' as const, expires_at: evidence.exp } };
+  };
+  type InternalGrant = NonNullable<Awaited<ReturnType<typeof mint>>>;
+  let cached: InternalGrant | undefined, pending: Promise<InternalGrant | null> | undefined;
+  const checkRecord = (original: CredentialRecord) => {
+    const current = catalog.get(original.credentialId);
+    if (current?.revokedAt) throw new IdentityGrantError('owner_grant_revoked');
+    if (!current || current.issuer !== original.issuer || current.subject !== original.subject || current.tokenId !== original.tokenId
+      || current.owner.issuer !== owner.issuer || current.owner.subject !== owner.subject || current.use !== 'agent' || current.audience !== pinned.aud
+      || current.expiresAt !== original.expiresAt || current.capabilities.length !== 2
+      || !current.capabilities.includes('bridge:manage') || !current.capabilities.includes('bridge:access')
+      || current.bridgeIds.length !== reviewedBridges.size || current.bridgeIds.some(id => !reviewedBridges.has(id)))
+      throw new IdentityGrantError('owner_grant_policy_changed');
+    return current.expiresAt > Date.now();
+  };
   const reviewedClient = (profileId: string) => {
     const client = identity.hostedClients.find(client => client.profileId === profileId);
     if (!client) throw new Error('Unknown reviewed hosted client');
@@ -64,16 +95,19 @@ export async function createHostTokenPolicy(identity: Identity, authority: Crede
   };
   return {
     resources: [...resources.keys()],
-    async issue(headers: Headers) {
-      const accessToken = await identity.ownerSessionAccessToken(headers);
-      if (!accessToken) return null;
-      const evidence = await authority.inspectIssuerToken('agent', accessToken);
-      if (!evidence || evidence.iss !== pinned.iss || evidence.sub !== pinned.sub || evidence.client_id !== pinned.client_id
-        || evidence.aud !== pinned.aud || !['bridge:manage', 'bridge:access'].every(scope => evidence.scope.split(/\s+/).includes(scope)))
-        throw new Error('Owner issuance identity changed');
-      catalog.register({ credentialId: crypto.randomUUID(), issuer: evidence.iss, subject: evidence.sub, tokenId: evidence.jti,
-        owner, use: 'agent', audience: evidence.aud, capabilities: ['bridge:manage', 'bridge:access'], bridgeIds: [...bridgeIds], expiresAt: evidence.exp * 1000 });
-      return { access_token: accessToken, token_type: 'Bearer', expires_at: evidence.exp };
+    /** Explicit external issuance remains fresh and independent from the internal console grant. */
+    async issue(headers: Headers) { return (await mint(headers))?.grant ?? null; },
+    /** Cache the server-only token, never the caller's session authorization decision. */
+    async management(headers: Headers) {
+      if (!await identity.isOwnerSession(headers)) return null;
+      if (cached && checkRecord(cached.record)) return cached.grant;
+      if (!pending) pending = mint(headers, cached?.record).then(result => { if (result) cached = result; return result; })
+        .finally(() => { pending = undefined; });
+      const result = await pending;
+      if (!await identity.isOwnerSession(headers)) return null;
+      if (!result) return null;
+      if (!checkRecord(result.record)) throw new IdentityGrantError('identity_token_unavailable');
+      return result.grant;
     },
     async registerHosted(accessToken: string) {
       const evidence = await authority.inspectIssuerToken('agent', accessToken);
@@ -180,7 +214,14 @@ export function startHostIdentityServer(options: {
           } else if (grant !== 'client_credentials') return json({ code: 'unsupported_token_grant' }, 400);
         } else if (copy) void copy.body?.cancel().catch(() => {});
         return response;
-      } catch (error) { return json({ code: error instanceof SyntaxError ? 'invalid_owner_request' : 'identity_unavailable' }, error instanceof SyntaxError ? 400 : 503); }
+      } catch (error) {
+        if (error instanceof IdentityGrantError) {
+          const response = json({ code: error.code }, error.status);
+          if (error.retryAfterSeconds !== undefined) response.headers.set('retry-after', String(error.retryAfterSeconds));
+          return response;
+        }
+        return json({ code: error instanceof SyntaxError ? 'invalid_owner_request' : 'identity_unavailable' }, error instanceof SyntaxError ? 400 : 503);
+      }
       finally { active--; }
     },
   });
