@@ -13,6 +13,7 @@ import { IssuerClientSchema } from '../connector/enrollment-records';
 import { IssuerProvisionError, type ConnectorIssuer } from '../connector/issuer';
 import { HostedClientProfileSchema, HOSTED_SCOPES, hostedAuthorizationQuery, type HostedClientProfile, type HostedClientInfo, type HostedConsent } from './hosted-contracts';
 import { readIdentityToken } from './token-response';
+import { createIdentityRateLimitStorage } from './rate-limit';
 
 const configuration = z.object({ directory: z.string().min(1), issuer: z.string().max(2048).refine(isCredentialIssuer),
   secret: z.string().min(32).max(4096), owner: z.object({ email: z.email().max(254), password: z.string().min(12).max(128) }).strict(),
@@ -66,7 +67,7 @@ export async function openBetterAuthIdentity(input: BetterAuthIdentityOptions) {
       trustedOrigins: [base.origin], logger: { disabled: true }, disabledPaths: ['/token'],
       emailAndPassword: { enabled: true, minPasswordLength: 12, maxPasswordLength: 128 },
       session: { expiresIn: 172800, cookieCache: { enabled: false } },
-      rateLimit: { enabled: true, storage: 'database', window: 60, max: 60 },
+      rateLimit: { enabled: true, storage: 'database', window: 60, max: 60, customStorage: createIdentityRateLimitStorage(database) },
       plugins: [jwt({ disableSettingJwtHeader: true, jwks: { keyPairConfig: { alg: 'RS256' } }, jwt: { issuer: options.issuer } }),
         oauthProvider({ loginPage: base.pathname + '/login', consentPage: base.pathname + '/consent',
           grantTypes: options.hostedResources.length ? ['client_credentials', 'authorization_code', 'refresh_token'] : ['client_credentials'],

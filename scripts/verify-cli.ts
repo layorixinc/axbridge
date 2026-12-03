@@ -10,13 +10,17 @@ import { privateDirectory, writePrivate } from '../src/secrets/vault-files';
 import { digest } from '../src/runtime/assets';
 import { freePort, portClosed, until, boundedJson } from '../src/tunnel/native-http';
 import { OperationReceiptSchema } from '../src/wire/contracts';
+import { decodeJwt } from 'jose';
+import { pauseOwnedProcess } from './fixtures/owned-process-pause';
 
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 const { values } = parseArgs({ args: process.argv.slice(2), strict: true, allowPositionals: false,
-  options: { 'frp-dir': { type: 'string' }, 'allow-public-test': { type: 'boolean', default: false }, 'recovery-test': { type: 'boolean', default: false } } });
+  options: { 'frp-dir': { type: 'string' }, 'allow-public-test': { type: 'boolean', default: false }, 'recovery-test': { type: 'boolean', default: false }, 'operations-test': { type: 'boolean', default: false } } });
 if (!values['frp-dir'] || process.platform !== 'win32') throw new Error('Windows and --frp-dir with verified frp 0.72.0 are required');
 const publicTest = values['allow-public-test'];
 const recoveryTest = values['recovery-test'];
+const operationsTest = values['operations-test'];
+if (operationsTest && (publicTest || recoveryTest)) throw new Error('Operational proof is isolated loopback-only and cannot combine modes');
 const release = resolve(values['frp-dir']), root = await mkdtemp(join(tmpdir(), 'axbridge-cli-proof-'));
 const sensitive: string[] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
 const [ownerPassword, hostPassphrase, connectorPassphrase] = sensitive as [string, string, string];
@@ -24,7 +28,7 @@ const children: ReturnType<typeof Bun.spawn>[] = [], output: string[] = [];
 const cleanups: Array<() => unknown | Promise<unknown>> = [];
 const main = resolve(import.meta.dir, '../src/main.ts');
 const signal = () => new AbortController().signal;
-const passed = (test: string) => console.log(JSON.stringify({ test, passed: true }));
+const passed = (test: string, fields: object = {}) => console.log(JSON.stringify({ test, passed: true, ...fields }));
 type RoleEvent = { event: string; generation?: number; elapsedMs?: number; code?: string; phase?: string; httpStatus?: number };
 const traces: Array<{ pid: number; startedAt: number; events: RoleEvent[] }> = [];
 const mcpRequests: Array<{ method: string; path: string; session: boolean; status?: number }> = [];
@@ -34,12 +38,14 @@ async function forceParent(child: ReturnType<typeof Bun.spawn>) {
   const killer = Bun.spawn([powershell, '-NoProfile', '-NonInteractive', '-Command', `Stop-Process -Id ${child.pid} -Force`], { stdout: 'ignore', stderr: 'ignore' });
   assert(await killer.exited === 0, 'OS parent-only termination failed'); await child.exited;
 }
-function launch(config: string, packet: object, initialize = false) {
+function launch(config: string, packet?: object, initialize = false) {
   const isConnector = basename(config).startsWith('connector');
   const child = Bun.spawn([process.execPath, ...(isConnector && recoveryTest ? ['--preload', resolve(import.meta.dir, 'fixtures/connector-status-outage.ts')] : []),
     main, isConnector ? 'connector' : 'host', '--config', config, '--secrets-stdin', ...(initialize ? ['--init'] : [])],
     { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: { ...process.env, AXBRIDGE_RECOVERY_TRIGGER: join(root, 'config/status-outage.once') } });
-  children.push(child); child.stdin.write(JSON.stringify(packet) + '\n'); child.stdin.flush();
+  children.push(child);
+  const unlock = (value: object) => { child.stdin.write(JSON.stringify(value) + '\n'); child.stdin.flush(); };
+  if (packet) unlock(packet);
   const events: RoleEvent[] = [], started = performance.now();
   traces.push({ pid: child.pid, startedAt: Date.now(), events });
   const collect = async (stream: ReadableStream<Uint8Array>, structured: boolean) => {
@@ -73,7 +79,7 @@ function launch(config: string, packet: object, initialize = false) {
     }
     await exited(0);
   }
-  return { child, events, collected, event, exited, stop };
+  return { child, events, collected, event, exited, stop, unlock };
 }
 async function noArtifacts(state: string) {
   await until(async () => !(await readdir(join(state, 'native-owned'))).some(name => /^(frpc|frps)-.*\.(json|jwt)$/.test(name)), signal(), 15_000);
@@ -104,13 +110,15 @@ try {
   assert(await portClosed(publicPort) && await portClosed(controlPort), 'Failed host startup exposed a listener'); passed('explicit-init-wrong-passphrase-and-corrupt-asset-denial');
   let host = launch(hostFile, { passphrase: hostPassphrase }); await host.event('listening');
   await launch(hostFile, { passphrase: hostPassphrase }).exited(1); passed('duplicate-host-launch-denied');
-  let ownerToken = '';
+  let ownerToken = '', ownerCookie = '';
+  const externalTokenIds = new Set<string>();
   const signInOwner = async () => {
     const response = await fetch(publicOrigin + '/auth/sign-in/email', { method: 'POST', headers: { origin: publicOrigin, 'content-type': 'application/json' },
       body: JSON.stringify({ email: hostConfig.identity.ownerEmail, password: ownerPassword }), signal: AbortSignal.timeout(15000) });
     assert(response.ok, 'Real owner login failed');
     const session = z.object({ token: z.string() }).passthrough().parse(await response.json()); sensitive.push(session.token);
     const cookie = response.headers.getSetCookie().map(value => value.split(';')[0]).join('; '); sensitive.push(cookie);
+    ownerCookie = cookie;
     if (publicTest) {
       const sessionCookie = response.headers.getSetCookie().find(value => value.startsWith('__Secure-better-auth.session_token='));
       assert(sessionCookie && /;\s*Secure(?:;|$)/i.test(sessionCookie) && /;\s*HttpOnly(?:;|$)/i.test(sessionCookie)
@@ -118,8 +126,16 @@ try {
     }
     const grant = await fetch(publicOrigin + '/owner/access-token', { method: 'POST', headers: { origin: publicOrigin, cookie, 'content-type': 'application/json' },
       body: '{}', signal: AbortSignal.timeout(15000) });
+    if (!grant.ok) {
+      let code = 'unclassified';
+      try { const body: unknown = await grant.json(); if (body && typeof body === 'object' && 'code' in body
+        && typeof body.code === 'string' && /^[a-z0-9_]{1,80}$/.test(body.code)) code = body.code; } catch { /* Never reflect provider/private payloads. */ }
+      console.error(JSON.stringify({ test: 'owner-issuance-failure', status: grant.status, code, retryAfter: grant.headers.get('retry-after') }));
+      throw new Error('Operational owner issuance rejected');
+    }
     ownerToken = z.object({ access_token: z.string(), token_type: z.literal('Bearer') }).passthrough().parse(await boundedJson(grant)).access_token;
     sensitive.push(ownerToken);
+    externalTokenIds.add(z.string().parse(decodeJwt(ownerToken).jti));
   };
   const discovery = await fetch(issuer + '/.well-known/openid-configuration');
   assert(z.object({ issuer: z.literal(issuer) }).passthrough().parse(await boundedJson(discovery)).issuer === issuer, 'Embedded discovery origin changed');
@@ -203,6 +219,56 @@ try {
   } finally { await legacy.close(); }
   const anonymous = await fetch(publicOrigin + '/b/alpha/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); assert(anonymous.status === 401, 'Anonymous MCP accepted'); await anonymous.body?.cancel();
   await connector.event('ready', ready.generation + 1); assert(count() === 1, 'Renewal replayed an app write'); passed('real-cli-enrollment-mcp-read-write-and-renewal');
+  if (operationsTest) {
+    const metadata = new Database(join(hostState, 'credentials.sqlite'), { readonly: true }); cleanups.push(() => metadata.close());
+    const grants = () => metadata.query<{ token_id: string; expires_at: number }, []>("SELECT token_id,expires_at FROM credentials WHERE purpose='agent'").all()
+      .filter(record => !externalTokenIds.has(record.token_id));
+    const readManagement = async () => {
+      const response = await fetch(publicOrigin + '/owner/bridges', { headers: { cookie: ownerCookie }, signal: AbortSignal.timeout(10000) });
+      assert(response.status === 200, 'Operational owner management read failed');
+      z.object({ bridges: z.array(z.object({ bridgeId: z.string() })) }).parse(await boundedJson(response));
+    };
+    await readManagement(); const firstGrant = grants()[0]; assert(firstGrant, 'Internal management grant missing');
+    const soakStarted = performance.now(), firstGeneration = connector.events.findLast(e => e.event === 'ready')!.generation!;
+    let samples = 0, lastExternal = performance.now(), readFailures = 0;
+    while (performance.now() - soakStarted < 12 * 60_000) {
+      await Bun.sleep(20_000);
+      if (performance.now() - lastExternal >= 4 * 60_000) { await signInOwner(); lastExternal = performance.now(); }
+      await readManagement();
+      await until(async () => {
+        try { return z.object({ count: z.literal(1) }).parse((await mcp.callTool({ name: 'read_count', arguments: {} }, { timeout: 5000 })).structuredContent).count === 1; }
+        catch { readFailures++; return false; }
+      }, signal(), 15_000);
+      assert(count() === 1 && commitCalls === 1, 'Operational read/renewal replayed a mutation');
+      samples++;
+      passed('operational-soak-sample', { sample: samples, elapsedMs: Math.round(performance.now() - soakStarted), generation: connector.events.findLast(e => e.event === 'ready')!.generation, readFailures });
+    }
+    const afterGrants = grants(), lastGeneration = connector.events.findLast(e => e.event === 'ready')!.generation!;
+    assert(afterGrants.length >= 2 && firstGrant.expires_at <= Date.now(), 'Real management grant expiry did not rotate');
+    assert(lastGeneration > firstGeneration + 2, 'Sustained connector renewal was not exercised');
+    passed('twelve-minute-real-renewal-and-owner-grant-expiry', { samples, firstGeneration, lastGeneration, internalGrants: afterGrants.length, readFailures, commits: count(), commitCalls });
+    const beforePause = lastGeneration, pause = await pauseOwnedProcess(connector.child, connectorFile, 60000);
+    try {
+      await Bun.sleep(50_000);
+      const unavailable = await fetch(publicOrigin + '/b/alpha/mcp', { headers: { authorization: 'Bearer ' + ownerToken }, signal: AbortSignal.timeout(10000) });
+      assert(unavailable.status === 503, 'Suspended expired connector remained accessible'); await unavailable.body?.cancel();
+      const view = z.object({ connection: z.string() }).parse(await boundedJson(await manage('/bridges/alpha')));
+      assert(view.connection !== 'ready', 'Suspended connector retained Ready');
+    } finally { await pause.finished; }
+    await until(async () => connector.child.exitCode !== null || connector.events.some(e => e.event === 'ready' && e.generation! > beforePause), signal(), 60000);
+    let resumedAutomatically = connector.child.exitCode === null;
+    if (!resumedAutomatically) {
+      await connector.exited(1); await noArtifacts(connectorState);
+      await launch(connectorFile, { passphrase: 'incorrect-synthetic-passphrase' }).exited(1);
+      const locked = launch(connectorFile);
+      await Bun.sleep(2000);
+      assert(locked.child.exitCode === null && locked.events.length === 0 && await portClosed(forwardPort), 'Connector served before explicit unlock');
+      locked.unlock({ passphrase: connectorPassphrase }); connector = locked;
+    }
+    const restored = await connector.event('ready', beforePause + 1);
+    assert(z.object({ count: z.literal(1) }).parse((await mcp.callTool({ name: 'read_count', arguments: {} })).structuredContent).count === 1 && commitCalls === 1, 'Resume/restart replayed writes or lost access');
+    passed('owned-process-suspension-fails-closed-and-recovers', { resumedAutomatically, generation: restored.generation, commits: count(), commitCalls });
+  }
   if (recoveryTest) {
     const before = connector.events.findLast(e => e.event === 'ready')!.generation!;
     const stagedOutage = join(configDirectory, 'status-outage.pending');
@@ -230,7 +296,14 @@ try {
   await forceParent(host.child); await noArtifacts(hostState); await until(() => portClosed(controlPort), signal());
   await connector.event('reconnecting'); await noArtifacts(connectorState);
   passed('forced-host-loss-fails-closed-before-recovery');
-  host = launch(hostFile, { passphrase: hostPassphrase }); await host.event('listening');
+  host = launch(hostFile, operationsTest ? undefined : { passphrase: hostPassphrase });
+  if (operationsTest) {
+    await Bun.sleep(2000);
+    assert(host.child.exitCode === null && host.events.length === 0 && await portClosed(publicPort) && await portClosed(controlPort), 'Host restarted without explicit vault unlock');
+    host.unlock({ passphrase: hostPassphrase });
+    passed('host-restart-waits-for-explicit-private-unlock');
+  }
+  await host.event('listening');
   await signInOwner(); passed('host-process-restart-preserves-owner-account-issuer-keys-and-scoped-access');
   await connector.event('ready', beforeHostLoss.generation! + 1);
   assert(z.object({ count: z.literal(1) }).parse((await mcp.callTool({ name: 'read_count', arguments: {} })).structuredContent).count === 1, 'Restart lost data or replayed writes');
@@ -261,9 +334,11 @@ try {
   assert(await portClosed(publicPort) && await portClosed(controlPort), 'Owned CLI listeners survived shutdown');
   const diagnostics = output.join(''); for (const secret of sensitive) assert(!diagnostics.includes(secret), 'Secret leaked into CLI diagnostics');
   passed('cli-restart-policy-unpublish-and-secret-free-diagnostics');
-  console.log(JSON.stringify({ test: 'summary', passed: true, publicHttpsWss: publicTest, recoveryTest, samePhysicalPc: true, commits: count(), commitCalls }));
+  console.log(JSON.stringify({ test: 'summary', passed: true, publicHttpsWss: publicTest, recoveryTest, operationsTest, samePhysicalPc: true, commits: count(), commitCalls }));
 } catch (error) {
-  console.error(JSON.stringify({ test: 'failure-status-trace', observedAt: Date.now(), traces, state: await inspectFailure?.().catch(() => ({ inspection: 'failed' })) }));
+  console.error(JSON.stringify({ test: 'failure-status-trace', observedAt: Date.now(), traces,
+    issuance: output.join('').split('\n').filter(line => line.startsWith('{"diagnostic":"owner-issuance"')).slice(-20),
+    state: await inspectFailure?.().catch(() => ({ inspection: 'failed' })) }));
   throw error;
 } finally {
   for (const child of children) { if (child.exitCode === null && child.signalCode === null) child.kill(); await child.exited; }

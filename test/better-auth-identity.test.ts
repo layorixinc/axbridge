@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -33,6 +34,34 @@ async function fixture() {
     await identity!.close(); identity = await openBetterAuthIdentity({ ...options, initialize: false }); return identity;
   } };
 }
+
+test('steady token renewal crosses rate windows without accumulating a lifetime quota', async () => {
+  const f = await fixture();
+  const database = new Database(join(f.root, 'identity', 'identity.sqlite'));
+  try {
+    // Advance only the persisted limiter's clock domain; JWT/session clocks stay real.
+    for (let i = 0; i < 25; i++) {
+      database.exec('UPDATE rateLimit SET lastRequest = lastRequest - 40000');
+      const token = await f.identity.ownerAccessToken();
+      expect((await f.authority.inspectIssuerToken('agent', token))?.aud).toBe(f.options.ownerResource);
+    }
+    // A fresh burst must still be limited, including after reopening the identity.
+    const reopened = await f.reopen();
+    let limited = false;
+    for (let i = 0; i < 21; i++) {
+      try { await reopened.ownerAccessToken(); }
+      catch (error) {
+        expect(error).toMatchObject({ status: 429, code: 'identity_token_rate_limited' });
+        limited = true; break;
+      }
+    }
+    expect(limited).toBe(true);
+    const saturated = await f.reopen();
+    await expect(saturated.ownerAccessToken()).rejects.toMatchObject({ status: 429, code: 'identity_token_rate_limited' });
+    database.exec('UPDATE rateLimit SET lastRequest = lastRequest - 60001');
+    expect((await f.authority.inspectIssuerToken('agent', await saturated.ownerAccessToken()))?.aud).toBe(f.options.ownerResource);
+  } finally { database.close(); }
+}, 30000);
 
 test('real Better Auth issues purpose-bound JWTs and deleted clients cannot renew across restart', async () => {
   const f = await fixture();
