@@ -20,7 +20,7 @@ const lines = createInterface({ input: process.stdin, crlfDelay: Infinity }); co
 const first = await iterator.next(); if (first.done) throw new Error('Private stdin required');
 const secrets = z.object({ passphrase: z.string(), ownerPassword: z.string(), profilePassphrase: z.string() }).parse(JSON.parse(first.value));
 const root = await mkdtemp(join(tmpdir(), 'axbridge-guided-proof-')), controller = new AbortController();
-const port = await freePort(), controlPort = await freePort(), forwards = [await freePort(), await freePort()];
+const port = await freePort(), controlPort = await freePort(), forwards = [await freePort(), await freePort(), await freePort(), await freePort()];
 const origin = `http://127.0.0.1:${port}`;
 let writes = 0, httpWrites = 0, calls = 0;
 const handler = createMcpHandler(() => { const server = new McpServer({ name: 'setup-proof', version: '1' });

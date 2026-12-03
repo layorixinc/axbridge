@@ -42,7 +42,7 @@ export function createEnrollmentRepository(db: Database, catalog: CredentialCata
   return {
     begin(input, now) {
       const seed = EnrollmentSeedSchema.parse(input);
-      const record: EnrollmentOperation = { ...seed, state: 'provisioning', client: null, definition: null, tokenIat: 0, issuerCleanup: 'unknown' };
+      const record: EnrollmentOperation = { ...seed, state: 'provisioning', client: null, definition: null, tokenIat: 0, retiringCredentialId: null, issuerCleanup: 'unknown' };
       return db.transaction(() => {
         creator(record, now);
         try { db.query('INSERT INTO enrollments (id,token_hash,connector_id,state,record) VALUES (?,?,?,?,?)')
@@ -95,12 +95,14 @@ export function createEnrollmentRepository(db: Database, catalog: CredentialCata
           if (existing.credentialId !== previous.credentialId || existing.revokedAt !== null) throw new EnrollmentError(403, 'token_cannot_be_reused', id);
           return { record: existing, previousId: null };
         }
-        const record = catalog.register(value); catalog.revoke(previous.credentialId);
-        op.definition = value; op.tokenIat = tokenIat; persist(op); return { record, previousId: previous.credentialId };
+        const record = catalog.register(value), retired = op.retiringCredentialId;
+        if (retired && catalog.get(retired)?.revokedAt === null) catalog.revoke(retired);
+        op.retiringCredentialId = previous.credentialId; op.definition = value; op.tokenIat = tokenIat; persist(op); return { record, previousId: retired };
       }).immediate();
     },
     revoke(id) {
-      return db.transaction(() => { const op = required(id); if (op.definition) { const existing = catalog.get(op.definition.credentialId); if (existing) catalog.revoke(existing.credentialId); }
+      return db.transaction(() => { const op = required(id);
+        for (const credentialId of [op.definition?.credentialId, op.retiringCredentialId]) { const existing = credentialId ? catalog.get(credentialId) : null; if (existing && existing.revokedAt === null) catalog.revoke(existing.credentialId); }
         op.state = 'revoked'; persist(op); return op;
       }).immediate();
     },

@@ -123,18 +123,25 @@ test('owner revocation during issuance cannot activate a late result', async () 
   await expect(pending).rejects.toMatchObject({ status: 403 }); expect(f.removed()).toBe(1);
 });
 
-test('fresh JWT renewal rotates the catalog atomically and revoked grants cannot renew', async () => {
+test('renewal keeps the previous credential serving until expiry or the next rotation; revocation clears both', async () => {
   const f = await fixture(), invitation = await f.invite(), result = await f.service.redeem(invitation.enrollmentToken);
   const bundle = parseConnectorCredential(result.credential), initial = await f.authority.verify({ use: 'connector', token: bundle.accessToken });
   const fresh = await f.mint(crypto.randomUUID(), bundle.clientId), renewed = await f.service.renew(`Bearer ${fresh}`);
-  expect(renewed.credentialId).not.toBe(bundle.credentialId); expect(initial?.revoked.aborted).toBe(true);
-  expect(await f.authority.verify({ use: 'connector', token: bundle.accessToken })).toBeNull();
+  expect(renewed.credentialId).not.toBe(bundle.credentialId);
+  // Overlapped renewal: the predecessor binding must keep serving while the successor connects.
+  expect(initial?.revoked.aborted).toBe(false);
+  expect(await f.authority.verify({ use: 'connector', token: bundle.accessToken })).not.toBeNull();
   expect(await f.authority.verify({ use: 'connector', token: fresh })).not.toBeNull();
   expect((await f.service.renew(`Bearer ${fresh}`)).credentialId).toBe(renewed.credentialId);
-  f.authority.revoke(renewed.credentialId);
+  const second = await f.mint(crypto.randomUUID(), bundle.clientId); await f.service.renew(`Bearer ${second}`);
+  expect(initial?.revoked.aborted).toBe(true); // at most two live credentials per enrollment
+  expect(await f.authority.verify({ use: 'connector', token: bundle.accessToken })).toBeNull();
+  expect(await f.authority.verify({ use: 'connector', token: fresh })).not.toBeNull();
+  f.authority.revoke((await f.service.renew(`Bearer ${second}`)).credentialId);
   await expect(f.service.renew(`Bearer ${await f.mint(crypto.randomUUID(), bundle.clientId)}`)).rejects.toMatchObject({ status: 403 });
   await f.service.revoke(f.authorization, invitation.operationId);
   expect(await f.authority.verify({ use: 'connector', token: fresh })).toBeNull();
+  expect(await f.authority.verify({ use: 'connector', token: second })).toBeNull();
   await expect(f.service.renew(`Bearer ${await f.mint(crypto.randomUUID(), bundle.clientId)}`)).rejects.toMatchObject({ status: 403 });
 });
 

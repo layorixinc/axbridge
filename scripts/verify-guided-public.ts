@@ -85,7 +85,7 @@ try {
  fixture = launch(remoteCommand(`& ${quote(remoteRoot + '/fixture.exe')}; exit $LASTEXITCODE`)); active.add(fixture);
  const app = await fixture.event('fixture_ready'); if (app.machine !== remoteMachine) throw new Error('Fixture machine identity mismatch');
  const configDirectory = await privateDirectory(join(root, 'config'), true), configFile = join(configDirectory, 'host.json');
- const ports = [await freePort(), await freePort()];
+ const ports = [await freePort(), await freePort(), await freePort(), await freePort()];
  await writePrivate(configFile, Buffer.from(JSON.stringify({ role: 'host', stateDirectory: join(root, 'host-state'), development: false, publicOrigin: origin, listenPort: 18080, controlPort: 17000,
   forwardPorts: ports, ownerBridgeIds: ['alpha', 'beta'], identity: { ownerEmail: 'guided-public@axbridge.invalid', connectorTtlSeconds: 120, agentTtlSeconds: 90 }, limits: { maxConcurrent: 16, maxBodyBytes: 1048576, maxDurationMs: 60000 } })));
  const hostArgs = [resolve(values.executable), 'host', '--config', configFile, '--secrets-stdin'];

@@ -38,3 +38,25 @@ test('policy changes during a probe cannot promote stale readiness', async () =>
   f.setNative(true, true, false); f.setPolicy({ ...registration, revision: 2 });
   expect(await f.bindings.confirm(assignment)).toBe(false); expect(f.bindings.get('alpha')).toBeNull();
 });
+test('a confirmed binding admits one successor on a spare port and promotion keeps the predecessor serving until withdrawal', async () => {
+  const revoked = new AbortController(), ports = new Set<number>(); let generation = 0;
+  const credential: CredentialLease = { credentialId: 'a', principal: { id: 'owner' }, use: 'connector', capabilities: ['connector:connect'], bridgeIds: ['alpha'], expiresAt: Date.now() + 60_000, revoked: revoked.signal };
+  const bindings = createBindings({ bridges: { get: () => registration }, ports: [45678, 45679], nextGeneration: () => ++generation,
+    nativeOnline: async () => true, portClosed: async p => !ports.has(p), probe: async () => true, withdrawalTimeoutMs: 30 });
+  const first = await bindings.provision(registration, credential);
+  await expect(bindings.provision(registration, credential)).rejects.toThrow(); // unconfirmed predecessor: no overlap yet
+  ports.add(first.forwardPort); expect(await bindings.confirm(first)).toBe(true);
+  const old = bindings.get('alpha')!;
+  const successor = await bindings.provision(registration, credential);
+  expect(successor.forwardPort).not.toBe(first.forwardPort); expect(successor.generation).toBeGreaterThan(first.generation);
+  await expect(bindings.provision(registration, credential)).rejects.toThrow(); // one pending successor at a time
+  expect(bindings.reservations.get('alpha', first.generation)?.assignment).toEqual(first);
+  expect(bindings.reservations.get('alpha', successor.generation)?.assignment).toEqual(successor);
+  expect(bindings.get('alpha')).toBe(old);
+  ports.add(successor.forwardPort); expect(await bindings.confirm(successor)).toBe(true);
+  expect(bindings.get('alpha')!.binding.generation).toBe(successor.generation);
+  expect(old.invalidated.aborted).toBe(false); expect(bindings.ticket(first, 'a')).not.toBeNull();
+  ports.delete(first.forwardPort); await bindings.withdraw(first);
+  expect(old.invalidated.aborted).toBe(true); expect(bindings.get('alpha')!.binding.generation).toBe(successor.generation);
+  expect(bindings.invalidate('alpha')).toEqual(successor); expect(bindings.get('alpha')).toBeNull();
+});

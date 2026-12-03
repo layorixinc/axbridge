@@ -118,3 +118,16 @@ test('cancellation aborts an in-flight issuer request before its normal timeout'
     expect(connectorFailure(failure, 'renew').code).toBe('stopped'); expect(persisted).toBe(false);
   } finally { clearTimeout(timer); release.resolve(new Response(null, { status: 503 })); await server.stop(true); }
 });
+
+test('scheduled renewal connects the successor before stopping the predecessor and only falls back on failure', async () => {
+  const f = fixture(); let generation = 0, failedOnce = false; const order: string[] = [];
+  const make = () => { const s = f.session(++generation); return { ...s, result: { ...s.result, expiresAtMonotonicMs: performance.now() + 150 } }; };
+  await runConnectorRecovery({ signal: f.controller.signal, renewalLeadMs: 50,
+    renew: async () => { order.push('renew'); },
+    connect: async () => { order.push('connect active=' + [...f.active].join(',')); if (generation === 2 && !failedOnce) { failedOnce = true; throw new ConnectorFailure('control_unavailable', 'reserve', 503); } return make().result; },
+    report(event, fields) { f.report(event, fields); if (event === 'ready' && fields.generation === 3) f.controller.abort(); } });
+  expect(f.maximumActive()).toBe(2);
+  expect(order.slice(0, 6)).toEqual(['renew', 'connect active=', 'renew', 'connect active=1', 'renew', 'connect active=2']);
+  expect(f.events.filter(e => e.event === 'ready').map(e => e.fields.generation)).toEqual([1, 2, 3]);
+  expect(f.events.some(e => e.event === 'reconnecting')).toBe(true); expect(f.active.size).toBe(0);
+}, 10_000);

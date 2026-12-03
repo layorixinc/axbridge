@@ -10,7 +10,8 @@ export interface FrpReservation {
 }
 
 export interface FrpReservations {
-  get(bridgeId: string): FrpReservation | null;
+  /** Without a generation: the routed reservation. With one: that exact generation, including pending successors and retiring predecessors. */
+  get(bridgeId: string, generation?: number): FrpReservation | null;
 }
 
 export function frpProxyName(bridgeId: string, generation: number): string {
@@ -29,7 +30,7 @@ export function createFrpAdmission(dependencies: { bridges: BridgeCatalog; reser
           || !Number.isSafeInteger(claim.bridgeRevision) || claim.bridgeRevision < 1
           || !Number.isInteger(claim.forwardPort) || claim.forwardPort < 1 || claim.forwardPort > 65535) return false;
       const registration = dependencies.bridges.get(claim.bridgeId);
-      const reservation = dependencies.reservations.get(claim.bridgeId);
+      const reservation = dependencies.reservations.get(claim.bridgeId, claim.generation);
       if (!registration || !reservation || reservation.invalidated.aborted
           || registration.desiredState !== 'published' || registration.ownerId !== credential.principal.id
           || registration.connectorId !== claim.connectorId || registration.revision !== claim.bridgeRevision

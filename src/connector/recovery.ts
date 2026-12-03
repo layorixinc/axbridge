@@ -44,7 +44,7 @@ export async function runConnectorRecovery(options: RecoveryOptions): Promise<vo
   }
   try {
     while (!signal.aborted) {
-      for (let attempt = 0; !signal.aborted; attempt++) {
+      for (let attempt = 0; !signal.aborted && !session; attempt++) {
         if (reconnecting || attempt > 0) {
           const delayMs = delays[Math.max(0, attempt - 1)]!;
           report('reconnecting', { attempt: attempt + 1, delayMs });
@@ -56,7 +56,6 @@ export async function runConnectorRecovery(options: RecoveryOptions): Promise<vo
           phase = 'native'; session = await options.connect(); await session.ready;
           if (signal.aborted) return;
           report('ready', { bridgeId: session.assignment.bridgeId, generation: session.assignment.generation });
-          break;
         } catch (error) {
           const reason = connectorFailure(error, phase); await stop();
           if (signal.aborted) return;
@@ -66,9 +65,29 @@ export async function runConnectorRecovery(options: RecoveryOptions): Promise<vo
       }
       if (signal.aborted || !session) return;
       const outcome = await wait(session, options.renewalLeadMs, signal);
-      await stop(); if (signal.aborted) return;
-      if (outcome === 'renew') { report('renewing', {}); reconnecting = false; }
-      else {
+      if (signal.aborted) { await stop(); return; }
+      if (outcome === 'renew') {
+        report('renewing', {}); reconnecting = false;
+        // Overlap: the predecessor keeps serving while the successor is renewed, connected and confirmed.
+        const predecessor = session; let successor: ConnectorSession | undefined, phase: 'renew' | 'native' = 'renew';
+        try {
+          await options.renew(); if (signal.aborted) { await stop(); return; }
+          phase = 'native'; successor = await options.connect(); await successor.ready;
+          if (signal.aborted) { session = successor; await stop(); try { await predecessor.stop(2000); } catch { /* shutdown */ } return; }
+          session = successor;
+          report('ready', { bridgeId: successor.assignment.bridgeId, generation: successor.assignment.generation });
+          try { await predecessor.stop(2000); }
+          catch { report('connection_failed', { code: 'cleanup_failed', phase: 'shutdown', generation: predecessor.assignment.generation }); }
+        } catch (error) {
+          const reason = connectorFailure(error, phase);
+          if (successor) try { await successor.stop(2000); } catch { /* fall back to the predecessor shutdown below */ }
+          await stop(); if (signal.aborted) return;
+          report('connection_failed', { ...fields(reason), attempt: 1 });
+          if (!reason.retryable) throw reason;
+          reconnecting = true;
+        }
+      } else {
+        await stop(); if (signal.aborted) return;
         report('disconnected', fields(outcome));
         if (!outcome.retryable) throw outcome;
         reconnecting = true;

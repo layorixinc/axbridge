@@ -29,7 +29,8 @@ export function createBindings(options: {
   if (!options.ports.length || options.ports.length > 1024 || new Set(options.ports).size !== options.ports.length
       || options.ports.some(p => !Number.isInteger(p) || p < 1024 || p > 65535)
       || !Number.isSafeInteger(options.withdrawalTimeoutMs) || options.withdrawalTimeoutMs < 1) throw new TypeError('Invalid binding limits');
-  const entries = new Map<string, Entry>(), busy = new Set<number>();
+  /** active: routed lease per bridge. successors: one pending replacement per bridge. retiring: promoted-away predecessors still serving. */
+  const entries = new Map<string, Entry>(), successors = new Map<string, Entry>(), retiring = new Set<Entry>(), busy = new Set<number>();
   let ended = false, allocating = false;
   const valid = (entry: Entry) => {
     const { assignment: a, credential: c } = entry, b = options.bridges.get(a.bridgeId);
@@ -39,26 +40,31 @@ export function createBindings(options: {
     if (!allowed) entry.invalid.abort();
     return allowed;
   };
-  const entryFor = (a: BindingAssignment) => { const e = entries.get(a.bridgeId); return e && equal(e.assignment, a) ? e : null; };
+  const all = function* () { yield* entries.values(); yield* successors.values(); yield* retiring; };
+  const entryFor = (a: BindingAssignment) => { for (const e of all()) if (equal(e.assignment, a)) return e; return null; };
   const revoke = (e: Entry) => { e.invalid.abort(); };
   return {
-    reservations: { get(id) { const e = entries.get(id); return e && valid(e) ? { assignment: e.assignment, credentialId: e.credential.credentialId, invalidated: e.invalid.signal } : null; } },
+    reservations: { get(id, generation) {
+      const e = generation === undefined ? entries.get(id) : [...all()].find(x => x.assignment.bridgeId === id && x.assignment.generation === generation);
+      return e && valid(e) ? { assignment: e.assignment, credentialId: e.credential.credentialId, invalidated: e.invalid.signal } : null;
+    } },
     get(id) { const e = entries.get(id); return e && valid(e) ? e.lease : null; },
     ticket(a, id) { const e = entryFor(a); return e && e.credential.credentialId === id && valid(e) ? { assignment: e.assignment, secret: e.secret } : null; },
     invalidate(id) {
       const e = entries.get(id);
-      if (!e) return null;
-      revoke(e);
-      return e.assignment;
+      for (const x of all()) if (x.assignment.bridgeId === id) revoke(x);
+      return e ? e.assignment : null;
     },
     async provision(registration, credential) {
       if (ended || allocating) throw new Error('Binding slot unavailable');
       allocating = true;
       try {
-        const previous = entries.get(registration.id);
+        const previous = entries.get(registration.id), pendingSuccessor = successors.get(registration.id);
+        if (pendingSuccessor) { if (valid(pendingSuccessor)) throw new Error('Binding slot unavailable'); await this.withdraw(pendingSuccessor.assignment); }
+        let successorOf: Entry | undefined;
         if (previous) {
-          if (valid(previous)) throw new Error('Binding slot unavailable');
-          await this.withdraw(previous.assignment);
+          if (valid(previous)) { if (!previous.lease) throw new Error('Binding slot unavailable'); successorOf = previous; }
+          else await this.withdraw(previous.assignment);
         }
         const b = options.bridges.get(registration.id);
         if (!b || b.revision !== registration.revision || b.ownerId !== registration.ownerId || b.connectorId !== registration.connectorId) throw new Error('Stale registration');
@@ -75,7 +81,8 @@ export function createBindings(options: {
         const revoked = () => revoke(e);
         credential.revoked.addEventListener('abort', revoked, { once: true });
         invalid.signal.addEventListener('abort', () => { clearTimeout(e.timer); credential.revoked.removeEventListener('abort', revoked); }, { once: true });
-        entries.set(b.id, e); busy.add(port); return e.assignment;
+        if (successorOf) successors.set(b.id, e); else entries.set(b.id, e);
+        busy.add(port); return e.assignment;
       } finally { allocating = false; }
     },
     async confirm(a) {
@@ -84,6 +91,12 @@ export function createBindings(options: {
       try {
         if (!await options.nativeOnline(a) || !await options.probe({ assignment: a, secret: e.secret }) || entryFor(a) !== e || !valid(e)) return false;
         e.lease ??= { binding: Object.freeze({ ...a, upstream: `http://127.0.0.1:${a.forwardPort}/mcp` }), invalidated: e.invalid.signal, upstreamAuthorization: `Bearer ${e.secret}` };
+        if (successors.get(a.bridgeId) === e) {
+          // Promotion: route new requests to the successor; the predecessor keeps serving until withdrawn or invalidated.
+          const predecessor = entries.get(a.bridgeId);
+          successors.delete(a.bridgeId); entries.set(a.bridgeId, e);
+          if (predecessor) retiring.add(predecessor);
+        }
         return true;
       } catch { return false; }
     },
@@ -94,7 +107,11 @@ export function createBindings(options: {
       const operation = (async () => {
         const until = Date.now() + options.withdrawalTimeoutMs;
         do {
-          if (await options.portClosed(a.forwardPort)) { if (entryFor(a) === e) entries.delete(a.bridgeId); busy.delete(a.forwardPort); return; }
+          if (await options.portClosed(a.forwardPort)) {
+            if (entries.get(a.bridgeId) === e) entries.delete(a.bridgeId);
+            if (successors.get(a.bridgeId) === e) successors.delete(a.bridgeId);
+            retiring.delete(e); busy.delete(a.forwardPort); return;
+          }
           await Bun.sleep(20);
         } while (Date.now() < until);
         throw new Error('Native binding still active; port quarantined');
@@ -102,9 +119,9 @@ export function createBindings(options: {
       e.release = operation;
       try { await operation; } finally { e.release = undefined; }
     },
-    invalidateAll() { ended = true; for (const e of entries.values()) revoke(e); },
+    invalidateAll() { ended = true; for (const e of all()) revoke(e); },
     async sweep() {
-      for (const e of entries.values()) {
+      for (const e of [...all()]) {
         if (!valid(e)) { void this.withdraw(e.assignment).catch(() => {}); continue; }
         if (e.lease && !await this.confirm(e.assignment)) revoke(e);
       }
