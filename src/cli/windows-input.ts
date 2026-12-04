@@ -27,9 +27,11 @@ public static class AxbridgeConsoleInput {
         $count = 1
         if ($builder.Length -gt 1 -and [Char]::IsLowSurrogate($builder[$builder.Length-1]) -and [Char]::IsHighSurrogate($builder[$builder.Length-2])) { $count = 2 }
         $builder.Length = $builder.Length - $count
+        if ($echo) { [Console]::Error.Write([string][char]8 + ' ' + [string][char]8) }
       }
     } elseif (-not [Char]::IsControl($key.KeyChar)) {
       [void]$builder.Append($key.KeyChar)
+      if ($echo) { [Console]::Error.Write($key.KeyChar) }
       if ($builder.Length -gt 16384) { throw 'Input exceeds bound' }
     }
   }
@@ -40,12 +42,13 @@ public static class AxbridgeConsoleInput {
 } catch { exit 1 } finally { [Console]::Error.WriteLine() }
 exit 0
 `;
-export function readConsoleSecret(label: string, signal?: AbortSignal): Promise<string> {
+/** Hidden by default (secrets). echo=true shows typed characters for non-secret answers such as an origin or email. */
+export function readConsoleSecret(label: string, signal?: AbortSignal, echo = false): Promise<string> {
   if (process.platform !== 'win32' || !process.stdin.isTTY) return Promise.reject(new Error('Windows console input required'));
   if (signal?.aborted) return Promise.reject(new Error('Console input cancelled'));
   process.stdin.pause();
   const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const script = `$heading = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(label, 'utf8').toString('base64')}'))\n` + readKeyScript;
+  const script = `$heading = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(label, 'utf8').toString('base64')}'))\n$echo = $${echo ? 'true' : 'false'}\n` + readKeyScript;
   const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], { stdio: ['inherit', 'pipe', 'inherit'] });
   return new Promise((resolve, reject) => {
     const aborted = () => { child.kill(); };

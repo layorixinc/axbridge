@@ -3,6 +3,7 @@ import { readLaunchConfig } from './config/launch';
 import { readSecrets, shutdownInput } from './cli/input';
 import { status } from './app/launch-state';
 import { embeddedRelease } from './runtime/embedded-release';
+import { readConsoleSecret } from './cli/windows-input';
 
 async function run(args: string[]) {
   if (args.length === 1 && args[0] === '--licenses') {
@@ -21,7 +22,7 @@ async function run(args: string[]) {
       '  host [--config <path>] --protect-unlock | --install-service logon|startup | --uninstall-service | --service\n' +
       '~ is the user profile directory (%USERPROFILE% on Windows).\n' +
       'Secrets: hidden terminal input or one bounded JSON line on explicitly selected stdin.\n' +
-      'Host --init initializes only; connector --init enrolls and connects.\n' +
+      'Host --init initializes only (if ~/.axbridge/host.json is missing it asks for the public origin, bridge names and owner email and writes it); connector --init enrolls and connects.\n' +
       '--protect-unlock stores the vault passphrase machine-bound (DPAPI) for --service; --install-service logon|startup registers a Scheduled Task running the supervised --service (startup/S4U needs an elevated console).\n' +
       'Normal launch opens initialized state. Enter q or use Ctrl+C to stop.\n');
     if (embeddedRelease) process.stdout.write('  --version | --licenses\nNative engines and vault worker are embedded. Omit asset from configuration.\n');
@@ -29,7 +30,14 @@ async function run(args: string[]) {
   }
   if (process.platform !== 'win32') throw new Error('Launcher forced-parent cleanup requires supported Windows runtime');
   if (args.length === 0 || args[0] === 'setup') { const { launchSetup } = await import('./setup/launch'); await launchSetup(args); return; }
-  const command = parseCommandLine(args), config = await readLaunchConfig(command.configPath);
+  const command = parseCommandLine(args);
+  if (command.role === 'host' && command.init && !command.secretsStdin) {
+    const { ensureHostConfig } = await import('./config/host-init');
+    const outcome = await ensureHostConfig({ path: command.configPath, isDefault: command.defaultConfig, interactive: Boolean(process.stdin.isTTY),
+      ask: label => readConsoleSecret(label, undefined, true) });
+    if (outcome === 'created') status('configuration_created', { role: 'host', path: command.configPath });
+  }
+  const config = await readLaunchConfig(command.configPath);
   if (config.role !== command.role) throw new Error('Configuration role mismatch');
   if (config.role === 'host' && (command.service || command.serviceChild || command.protectUnlock || command.installService || command.uninstallService)) {
     const { runHostServiceCommand } = await import('./app/service-launch');

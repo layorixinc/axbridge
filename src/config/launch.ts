@@ -17,6 +17,12 @@ const host = z.object({ ...base, role: z.literal('host'), publicOrigin: endpoint
   identity: z.object({ ownerEmail: z.email().max(254).toLowerCase(), connectorTtlSeconds: z.number().int().min(15).max(600).default(120),
     agentTtlSeconds: z.number().int().min(15).max(600).default(600) }).strict(),
 }).strict();
+/** Host shape and host-only consistency rules without the source/standalone asset rule (used when generating a configuration). */
+export const HostLaunchConfigSchema = host.superRefine((value, ctx) => {
+  if (!safeUrl(value.publicOrigin, value.development, true)) ctx.addIssue({ code: 'custom', message: 'Explicit HTTPS public origin required' });
+  if (new Set([value.listenPort, value.controlPort, ...value.forwardPorts]).size !== value.forwardPorts.length + 2
+      || new Set(value.ownerBridgeIds).size !== value.ownerBridgeIds.length) ctx.addIssue({ code: 'custom', message: 'Host ports and owner scope must be unique' });
+});
 const connector = z.object({ ...base, role: z.literal('connector'), hostOrigin: endpoint, tunnelOrigin: endpoint, issuer: endpoint,
   localEndpoint: z.string().max(4096).refine(isLocalEndpoint), renewalLeadMs: z.number().int().min(1000).max(60_000).default(30_000),
 }).strict();

@@ -6,6 +6,8 @@ export interface Command {
   readonly configPath: string;
   readonly init: boolean;
   readonly secretsStdin: boolean;
+  /** True when --config was omitted and the ~/.axbridge default applies (host --init may generate it interactively). */
+  readonly defaultConfig: boolean;
   /** Host-only unattended modes; mutually exclusive with each other, --init and --secrets-stdin. */
   readonly service: boolean;
   /** Internal: one supervised host run launched by --service; exits non-zero on failure so the supervisor restarts it. */
@@ -32,6 +34,6 @@ export function parseCommandLine(args: string[]): Command {
   if (install !== undefined && install !== 'logon' && install !== 'startup') throw new Error('--install-service requires logon or startup');
   const modes = [values.service, values['service-child'], values['protect-unlock'], install !== undefined, values['uninstall-service']].filter(Boolean).length;
   if (modes > 1 || (modes === 1 && (role !== 'host' || values.init || values['secrets-stdin']))) throw new Error('Service modes are host-only and exclusive');
-  return { role, configPath, init: values.init ?? false, secretsStdin: values['secrets-stdin'] ?? false,
+  return { role, configPath, defaultConfig: values.config === undefined, init: values.init ?? false, secretsStdin: values['secrets-stdin'] ?? false,
     service: values.service ?? false, serviceChild: values['service-child'] ?? false, protectUnlock: values['protect-unlock'] ?? false, installService: install ?? null, uninstallService: values['uninstall-service'] ?? false };
 }

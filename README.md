@@ -56,7 +56,7 @@ Choose **axcanvas canvas (reviewed adapter)**, enter the canvas origin (for exam
 ```powershell
 .\axbridge.exe --version
 .\axbridge.exe --licenses
-.\axbridge.exe host --init                   # reads %USERPROFILE%\.axbridge\host.json
+.\axbridge.exe host --init                   # reads %USERPROFILE%\.axbridge\host.json; if absent, asks for the public HTTPS origin, bridge names and owner email, writes it (listen 18080, control 17000, forward 17001+, state ~\.axbridge\host-state), then asks for the vault passphrase and owner password
 .\axbridge.exe host
 .\axbridge.exe connector --init              # reads %USERPROFILE%\.axbridge\connector.json
 .\axbridge.exe connector --config D:\elsewhere\connector.json
