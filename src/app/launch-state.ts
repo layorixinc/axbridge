@@ -10,6 +10,9 @@ export async function stateDirectory(config: LaunchConfig, initialize: boolean) 
   if (initialize) {
     try { await lstat(join(config.stateDirectory, 'initialized.json')); throw new Error(`State already initialized at ${config.stateDirectory}; remove it deliberately to start over`); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  } else {
+    // Refuse a concurrent instance before any directory/ACL work; the lock stays held by the caller's resources.
+    try { await lstat(config.stateDirectory); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`Explicit complete initialization required: run ${config.role} --init first (state ${config.stateDirectory} is missing)`); throw error; }
   }
   let state: string;
   try { state = await privateDirectory(config.stateDirectory, initialize); }
@@ -54,3 +57,21 @@ export async function closeResources(resources: Array<() => unknown | Promise<un
   if (errors.length) throw new AggregateError(errors, 'Owned resource cleanup failed');
 }
 export function status(event: string, fields: Record<string, string | number> = {}) { process.stdout.write(JSON.stringify({ event, ...fields }) + '\n'); }
+
+/** A stop the operator requested (q/Ctrl+C) that surfaces as an abort or "stopped" is a clean exit; anything else is a launch failure with a bounded reason. */
+export function launchOutcome(error: unknown, requestedStop: AbortSignal): { code: 0 } | { code: 1; reason: string } {
+  const message = error instanceof Error ? error.message : 'unknown';
+  const abortLike = (error instanceof DOMException && error.name === 'AbortError') || /^(The operation was aborted\.?|stopped)$/i.test(message);
+  if (requestedStop.aborted && abortLike) return { code: 0 };
+  return { code: 1, reason: message.slice(0, 200) };
+}
+
+/** One running instance per state directory, held for the process lifetime. Taken before any directory/ACL work so a refused start has no side effects. */
+export async function holdInstanceLock(state: string, role: LaunchConfig['role']): Promise<{ release(): void }> {
+  const { Database } = await import('bun:sqlite');
+  try { await lstat(state); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`Explicit complete initialization required: run ${role} --init first (state ${state} is missing)`); throw error; }
+  const db = new Database(join(state, 'instance-lock.sqlite'), { create: true, strict: true });
+  try { db.exec('CREATE TABLE IF NOT EXISTS lock (id INTEGER); BEGIN IMMEDIATE'); }
+  catch { db.close(); throw new Error(`An axbridge ${role} is already running for ${state}; stop it first (q/Ctrl+C in its console, or the service task)`); }
+  return { release() { try { db.exec('ROLLBACK'); } catch { /* already released */ } db.close(); } };
+}

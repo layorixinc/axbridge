@@ -82,3 +82,15 @@ test('reinstalling a running service task stops it, re-registers and reports the
       return JSON.stringify(script.includes('Register-ScheduledTask') ? { name: (request as { name: string }).name, logonType: 'Interactive', runLevel: 'Limited', state: 'Running', wasRunning: true, restarted: true } : {}); } });
   expect(calls).toEqual(['register']); expect(result).toMatchObject({ wasRunning: true, restarted: true });
 });
+
+test('a state directory admits one running instance; a second start is refused with an explicit reason before touching anything', async () => {
+  const { holdInstanceLock } = await import('../src/app/launch-state');
+  const root = await mkdtemp(join(tmpdir(), 'axbridge-instance-lock-'));
+  try {
+    const state = await privateDirectory(join(root, 'state'), true);
+    const first = await holdInstanceLock(state, 'host');
+    await expect(holdInstanceLock(state, 'host')).rejects.toThrow(/already running/);
+    first.release();
+    const second = await holdInstanceLock(state, 'host'); second.release();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

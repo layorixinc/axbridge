@@ -1,7 +1,7 @@
 import { parseCommandLine } from './cli';
 import { readLaunchConfig } from './config/launch';
 import { readSecrets, shutdownInput } from './cli/input';
-import { status } from './app/launch-state';
+import { status, launchOutcome } from './app/launch-state';
 import { embeddedRelease } from './runtime/embedded-release';
 import { readConsoleSecret } from './cli/windows-input';
 
@@ -49,6 +49,10 @@ async function run(args: string[]) {
     status('starting', { role: config.role });
     if (config.role === 'host') { const { launchHost } = await import('./app/launch-host'); await launchHost(config, secrets, command.init, controller.signal); }
     else { const { launchConnector } = await import('./app/launch-connector'); await launchConnector(config, secrets, command.init, controller.signal); }
+  } catch (error) {
+    const outcome = launchOutcome(error, controller.signal);
+    if (outcome.code !== 0) throw error;
+    status('stopped_by_request', { role: config.role });
   } finally { dispose(); }
 }
 try { await run(process.argv.slice(2)); process.exit(0); }

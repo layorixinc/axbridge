@@ -7,11 +7,12 @@ import { enrollConnector, renewConnector } from '../connector/client';
 import { connectNativeConnector } from '../connector/runtime';
 import { runConnectorRecovery } from '../connector/recovery';
 import { createProcessSupervisor } from '../runtime/supervisor';
-import { closeResources, launchAssets, markInitialized, stateDirectory, status } from './launch-state';
+import { closeResources, holdInstanceLock, launchAssets, markInitialized, stateDirectory, status } from './launch-state';
 
 export async function launchConnector(config: ConnectorLaunchConfig, secrets: SecretPacket, initialize: boolean, signal: AbortSignal) {
   const resources: Array<() => unknown | Promise<unknown>> = [];
   try {
+    if (!initialize) { const lock = await holdInstanceLock(config.stateDirectory, 'connector'); resources.push(() => lock.release()); }
     const state = await stateDirectory(config, initialize);
     const vault = await (initialize ? createVault : openVault)({ directory: join(state, 'vault'), passphrase: secrets.passphrase }); resources.push(() => vault.close());
     const store = createConnectorStore(vault, 'connector'); resources.push(() => store.close());

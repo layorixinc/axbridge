@@ -13,7 +13,7 @@ import { startNativeHost } from '../tunnel/host';
 import { createProcessSupervisor } from '../runtime/supervisor';
 import { startHostGateway } from './host';
 import { startHostListener } from './listener';
-import { closeResources, launchAssets, markInitialized, stateDirectory, status } from './launch-state';
+import { closeResources, holdInstanceLock, launchAssets, markInitialized, stateDirectory, status } from './launch-state';
 import { openHostIdentity, createHostTokenPolicy, startHostIdentityServer } from './host-identity';
 import { createOwnerManagement, type OwnerManagement } from './owner-management';
 
@@ -22,6 +22,7 @@ export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket
   let listener: Awaited<ReturnType<typeof startHostListener>> | undefined, ready = false;
   let ownerManagement: OwnerManagement | undefined;
   try {
+    if (!initialize) { const lock = await holdInstanceLock(config.stateDirectory, 'host'); resources.push(() => lock.release()); }
     const state = await stateDirectory(config, initialize);
     const vault = await (initialize ? createVault : openVault)({ directory: join(state, 'vault'), passphrase: secrets.passphrase }); resources.push(() => vault.close());
     const hosts = openHostStore(join(state, 'host.sqlite')); resources.push(() => hosts.close());

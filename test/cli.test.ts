@@ -96,3 +96,12 @@ test('host facade preserves public origin, confines private control Host and clo
     expect(await portClosed(port)).toBe(true);
   } finally { await listener.close(); await component.stop(true); }
 });
+
+test('a requested stop exits cleanly while other launch failures stay failures', async () => {
+  const { launchOutcome } = await import('../src/app/launch-state');
+  const requested = new AbortController(); requested.abort();
+  expect(launchOutcome(new DOMException('The operation was aborted.', 'AbortError'), requested.signal)).toEqual({ code: 0 });
+  expect(launchOutcome(new Error('stopped'), requested.signal)).toEqual({ code: 0 });
+  expect(launchOutcome(new DOMException('The operation was aborted.', 'AbortError'), new AbortController().signal)).toMatchObject({ code: 1, reason: 'The operation was aborted.' });
+  expect(launchOutcome(new Error('Invalid launcher configuration'), requested.signal)).toMatchObject({ code: 1, reason: 'Invalid launcher configuration' });
+});
