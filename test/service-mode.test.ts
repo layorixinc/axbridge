@@ -62,3 +62,23 @@ test('a host that stayed up resets the supervisor backoff', async () => {
     launch: async () => { launches++; if (launches === 3) controller.abort(); return 1; }, report: () => {} });
   expect(waits).toEqual([2000, 2000]);
 });
+
+test('initializing an already initialized state fails with an explicit message instead of touching it', async () => {
+  const { stateDirectory, markInitialized } = await import('../src/app/launch-state');
+  const root = await mkdtemp(join(tmpdir(), 'axbridge-reinit-'));
+  try {
+    const config = { role: 'host' as const, stateDirectory: join(root, 'state') };
+    const state = await stateDirectory(config as never, true); await markInitialized(state, 'host');
+    await expect(stateDirectory(config as never, true)).rejects.toThrow(/already initialized/);
+    await expect(stateDirectory({ role: 'host', stateDirectory: join(root, 'other') } as never, false)).rejects.toThrow(/initialization required/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('reinstalling a running service task stops it, re-registers and reports the restart', async () => {
+  const { installService } = await import('../src/app/service');
+  const calls: string[] = [];
+  const result = await installService({ state: 'D:\\x\\state', executable: 'D:\\x\\axbridge.exe', args: ['host', '--service'], mode: 'logon',
+    run: async (script, request) => { calls.push(script.includes('Unregister') ? 'unregister' : script.includes('Register-ScheduledTask') ? 'register' : 'other');
+      return JSON.stringify(script.includes('Register-ScheduledTask') ? { name: (request as { name: string }).name, logonType: 'Interactive', runLevel: 'Limited', state: 'Running', wasRunning: true, restarted: true } : {}); } });
+  expect(calls).toEqual(['register']); expect(result).toMatchObject({ wasRunning: true, restarted: true });
+});

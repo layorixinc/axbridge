@@ -70,14 +70,19 @@ export function serviceTaskName(state: string) { return 'axbridge-host-' + creat
 
 const registerScript = String.raw`$ErrorActionPreference='Stop'
 $r = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine())) | ConvertFrom-Json
+$existing = Get-ScheduledTask -TaskName $r.name -ErrorAction SilentlyContinue
+$wasRunning = [bool]($existing -and $existing.State -eq 'Running')
+if ($wasRunning) { Stop-ScheduledTask -TaskName $r.name; Start-Sleep -Seconds 2 }
 $action = New-ScheduledTaskAction -Execute $r.executable -Argument $r.arguments -WorkingDirectory $r.workingDirectory
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 if ($r.mode -eq 'startup') { $trigger = New-ScheduledTaskTrigger -AtStartup; $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Limited }
 else { $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user; $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited }
 $settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $r.name -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+$restarted = $false
+if ($wasRunning) { Start-ScheduledTask -TaskName $r.name; $restarted = $true }
 $task = Get-ScheduledTask -TaskName $r.name
-@{ name = $task.TaskName; logonType = [string]$task.Principal.LogonType; runLevel = [string]$task.Principal.RunLevel; state = [string]$task.State } | ConvertTo-Json -Compress`;
+@{ name = $task.TaskName; logonType = [string]$task.Principal.LogonType; runLevel = [string]$task.Principal.RunLevel; state = [string]$task.State; wasRunning = $wasRunning; restarted = $restarted } | ConvertTo-Json -Compress`;
 const unregisterScript = String.raw`$ErrorActionPreference='Stop'
 $r = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine())) | ConvertFrom-Json
 $task = Get-ScheduledTask -TaskName $r.name -ErrorAction SilentlyContinue
@@ -85,13 +90,14 @@ if ($task) { if ($task.State -eq 'Running') { Stop-ScheduledTask -TaskName $r.na
 @{ removed = [bool]$task } | ConvertTo-Json -Compress`;
 
 export function windowsArgument(value: string) { return '"' + value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, '$1$1') + '"'; }
-/** logon: AtLogOn + Interactive (owner session, no elevation). startup: AtStartup + S4U (no interactive session needed; registration requires an elevated console). Restart on failure. */
-export async function installService(input: { state: string; executable: string; args: readonly string[]; mode: 'logon' | 'startup' }) {
-  const name = serviceTaskName(input.state);
+/** logon: AtLogOn + Interactive (owner session, no elevation). startup: AtStartup + S4U (no interactive session needed; registration requires an elevated console). Restart on failure.
+ *  Re-running replaces the task definition; a running task is stopped first and started again afterwards so the new executable/arguments take effect. */
+export async function installService(input: { state: string; executable: string; args: readonly string[]; mode: 'logon' | 'startup'; run?: typeof powershell }) {
+  const name = serviceTaskName(input.state), run = input.run ?? powershell;
   let result: string;
-  try { result = await powershell(registerScript, { name, mode: input.mode, executable: input.executable, arguments: input.args.map(windowsArgument).join(' '), workingDirectory: input.state }); }
+  try { result = await run(registerScript, { name, mode: input.mode, executable: input.executable, arguments: input.args.map(windowsArgument).join(' '), workingDirectory: input.state }); }
   catch (error) { throw new Error(input.mode === 'startup' ? 'Registering the startup (S4U) task needs an elevated Administrator console; use logon mode otherwise. ' + (error as Error).message : (error as Error).message); }
-  return { name, mode: input.mode, ...JSON.parse(result) as { logonType: string; runLevel: string; state: string } };
+  return { name, mode: input.mode, ...JSON.parse(result) as { logonType: string; runLevel: string; state: string; wasRunning: boolean; restarted: boolean } };
 }
 export async function uninstallService(state: string) {
   const name = serviceTaskName(state);

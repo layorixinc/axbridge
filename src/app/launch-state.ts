@@ -1,5 +1,5 @@
 import { dirname, join } from 'node:path';
-import { readdir } from 'node:fs/promises';
+import { lstat, readdir } from 'node:fs/promises';
 import * as z from 'zod/v4';
 import type { LaunchConfig } from '../config/launch';
 import { createNativeAssets, type NativeAssetEntry } from '../runtime/assets';
@@ -7,7 +7,13 @@ import { privateDirectory, privatePaths, readPrivate, writePrivate } from '../se
 import { embeddedRelease } from '../runtime/embedded-release';
 
 export async function stateDirectory(config: LaunchConfig, initialize: boolean) {
-  const state = await privateDirectory(config.stateDirectory, initialize);
+  if (initialize) {
+    try { await lstat(join(config.stateDirectory, 'initialized.json')); throw new Error(`State already initialized at ${config.stateDirectory}; remove it deliberately to start over`); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  }
+  let state: string;
+  try { state = await privateDirectory(config.stateDirectory, initialize); }
+  catch (error) { if (!initialize && (error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`Explicit complete initialization required: run ${config.role} --init first (state ${config.stateDirectory} is missing)`); throw error; }
   if (initialize) await privateDirectory(join(state, 'native-owned'), true);
   else {
     const marker = z.object({ version: z.literal(1), role: z.literal(config.role) }).strict();

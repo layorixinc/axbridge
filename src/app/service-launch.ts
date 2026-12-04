@@ -24,7 +24,7 @@ export async function runHostServiceCommand(command: Command, config: HostLaunch
     const executable = process.execPath, args = embeddedRelease ? ['host', '--config', command.configPath, '--service'] : [process.argv[1]!, 'host', '--config', command.configPath, '--service'];
     await readProtectedUnlock(state); // Refuse to register a task that cannot start.
     const result = await installService({ state, executable, args, mode: command.installService });
-    status('service_installed', { role: 'host', ...result }); return;
+    status('service_installed', { role: 'host', name: result.name, mode: result.mode, logonType: result.logonType, runLevel: result.runLevel, state: result.state, wasRunning: String(result.wasRunning), restarted: String(result.restarted) }); return;
   }
   if (command.uninstallService) { const result = await uninstallService(state); status('service_uninstalled', { role: 'host', name: result.name, removed: String(result.removed) }); return; }
   if (command.service) {
