@@ -16,12 +16,13 @@ async function run(args: string[]) {
   }
   if (args.length === 1 && args[0] === '--help') {
     process.stdout.write((embeddedRelease ? 'axbridge standalone CLI (Windows x64)\n' : 'axbridge development CLI (Bun, Windows)\n') +
-      '  setup [--directory <private-path>] [--no-open] (default when no arguments)\n' +
-      '  host|connector --config <private-json-path> [--init] [--secrets-stdin]\n' +
-      '  host --config <path> --protect-unlock | --install-service | --uninstall-service | --service\n' +
+      '  setup [--directory <private-path>] [--no-open] (default when no arguments; profiles under ~/.axbridge/setup)\n' +
+      '  host|connector [--config <private-json-path>] [--init] [--secrets-stdin] (default ~/.axbridge/host.json or connector.json)\n' +
+      '  host [--config <path>] --protect-unlock | --install-service logon|startup | --uninstall-service | --service\n' +
+      '~ is the user profile directory (%USERPROFILE% on Windows).\n' +
       'Secrets: hidden terminal input or one bounded JSON line on explicitly selected stdin.\n' +
       'Host --init initializes only; connector --init enrolls and connects.\n' +
-      '--protect-unlock stores the vault passphrase machine-bound (DPAPI) for --service; --install-service registers an AtStartup Scheduled Task (S4U, restart on failure).\n' +
+      '--protect-unlock stores the vault passphrase machine-bound (DPAPI) for --service; --install-service logon|startup registers a Scheduled Task running the supervised --service (startup/S4U needs an elevated console).\n' +
       'Normal launch opens initialized state. Enter q or use Ctrl+C to stop.\n');
     if (embeddedRelease) process.stdout.write('  --version | --licenses\nNative engines and vault worker are embedded. Omit asset from configuration.\n');
     return;

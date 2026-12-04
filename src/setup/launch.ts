@@ -9,6 +9,7 @@ import { launchAssets } from '../app/launch-state';
 import { embeddedRelease } from '../runtime/embedded-release';
 import { privateDirectory, writePrivate } from '../secrets/vault-files';
 import { shutdownInput } from '../cli/input';
+import { defaultSetupDirectory } from '../config/home';
 export function parseSetupCommand(args: string[]) {
  const { values, positionals } = parseArgs({ args, strict: true, allowPositionals: true,
   options: { directory: { type: 'string' }, config: { type: 'string' }, 'no-open': { type: 'boolean' } } });
@@ -23,8 +24,7 @@ export async function launchSetup(args: string[]) {
  if (command.config) { const config = await readLaunchConfig(command.config); if (config.role !== 'connector') throw new Error('Source setup requires connector asset configuration'); template = config; }
  if (!embeddedRelease && !template) throw new Error('Source setup requires --config with protected native assets; standalone setup needs no configuration');
  if (embeddedRelease && template) throw new Error('Standalone setup uses embedded assets only');
- const local = process.env.LOCALAPPDATA; if (!command.directory && !local) throw new Error('Local application data directory unavailable');
- const directory = resolve(command.directory ?? join(local!, 'axbridge-setup'));
+ const directory = resolve(command.directory ?? defaultSetupDirectory());
  try { await privateDirectory(directory, true); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; await privateDirectory(directory, false); }
  const controller = new AbortController(), dispose = shutdownInput(controller);
  const backend = await createSetupBackend({ directory, signal: controller.signal, allowLoopbackHttp: template?.development,

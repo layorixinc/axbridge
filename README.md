@@ -18,7 +18,7 @@ The new `dist/axbridge-guided.exe` verification build includes the local setup w
 
 Saved profiles support unlock, revision-checked editing, start, stop, lock and confirmed local removal. Policy changes stop active publication and remain stopped until Start. Host/tunnel/endpoint/mode cannot be changed on an existing profile. Local removal does **not** revoke host credentials: revoke the enrollment on the host first. A failed/uncertain enrollment remains visible for inspection; it is never silently retried.
 
-The wizard requires no JSON manifest or filesystem-permission commands in the packaged path. Source development uses `bun src/main.ts setup --config <private-connector-asset-config>`. Storage defaults to `%LOCALAPPDATA%\axbridge-setup`; local CLI `--directory <private-path>` chooses another root. `--no-open` leaves the private launcher file for manual opening. Stop the local setup process with `q`/Ctrl+C to stop connectors and lock vaults; closing only the browser tab does not stop the process. Restart requires explicit vault unlock.
+The wizard requires no JSON manifest or filesystem-permission commands in the packaged path. Source development uses `bun src/main.ts setup --config <private-connector-asset-config>`. Storage defaults to `~/.axbridge/setup` (`%USERPROFILE%\.axbridge\setup` on Windows); local CLI `--directory <private-path>` chooses another root. `--no-open` leaves the private launcher file for manual opening. Stop the local setup process with `q`/Ctrl+C to stop connectors and lock vaults; closing only the browser tab does not stop the process. Restart requires explicit vault unlock.
 
 HTTP operation paths are suffixes beneath the approved endpoint: endpoint `/api` plus mapping `/items/{id}` reaches `/api/items/{id}`. No redirect, external reference, arbitrary header or destination binding is permitted. Schema/response/body/tool-count limits are deliberate; unsupported schema keywords (`pattern`, `patternProperties`, `format`, nonlocal references) fail closed. This is explicit mapping, not OpenAPI import, website inference or an axcanvas-specific adapter.
 
@@ -33,10 +33,10 @@ Long tool calls: a reviewed publication now ends a call after 30 seconds **witho
 ### Unattended host operation (this PC)
 
 ```powershell
-.\dist\axbridge-guided.exe host --config C:\private\host.json --protect-unlock      # interactive once; stores the vault passphrase machine-bound (DPAPI LocalMachine + private entropy)
-.\dist\axbridge-guided.exe host --config C:\private\host.json --install-service logon   # Scheduled Task at your logon, Limited run level, no elevation
-.\dist\axbridge-guided.exe host --config C:\private\host.json --install-service startup # AtStartup S4U task (runs without a logon); registration needs an elevated console
-.\dist\axbridge-guided.exe host --config C:\private\host.json --uninstall-service
+.\dist\axbridge-guided.exe host --protect-unlock             # uses ~\.axbridge\host.json; interactive once; stores the vault passphrase machine-bound (DPAPI LocalMachine + private entropy)
+.\dist\axbridge-guided.exe host --install-service logon      # Scheduled Task at your logon, Limited run level, no elevation
+.\dist\axbridge-guided.exe host --install-service startup    # AtStartup S4U task (runs without a logon); registration needs an elevated console
+.\dist\axbridge-guided.exe host --uninstall-service           # pass --config <path> to use another private file
 ```
 
 The task runs `--service`: an in-process supervisor that starts the host child without any console input, relaunches it after an unexpected exit with 2/4/8/16/30-second backoff (reset after a minute of uptime), writes status events to the owner-private bounded `<state>\service.log`, and stops on the task's stop request. Task Scheduler's own restart setting does not relaunch a killed process, which is why the supervisor exists. The protected unlock file binds the passphrase to this machine, not against a same-machine administrator; delete `service-unlock.dpapi`/`.entropy` to return to interactive unlock. Cloudflare Tunnel keeps its own existing service. Observed on this PC: the logon-mode task started the supervisor and host detached from any terminal (session 1), a forced kill of the host child was followed by automatic restart with the route back in 23 seconds, and 197/197 ten-second probes succeeded over a 33-minute soak afterwards. Logoff, reboot, sleep/hibernate and the startup (S4U) mode were not exercised in this session.
@@ -56,10 +56,10 @@ Choose **axcanvas canvas (reviewed adapter)**, enter the canvas origin (for exam
 ```powershell
 .\axbridge.exe --version
 .\axbridge.exe --licenses
-.\axbridge.exe host --config C:/axbridge-private/host.json --init
-.\axbridge.exe host --config C:/axbridge-private/host.json
-.\axbridge.exe connector --config C:/axbridge-private/connector.json --init
-.\axbridge.exe connector --config C:/axbridge-private/connector.json
+.\axbridge.exe host --init                   # reads %USERPROFILE%\.axbridge\host.json
+.\axbridge.exe host
+.\axbridge.exe connector --init              # reads %USERPROFILE%\.axbridge\connector.json
+.\axbridge.exe connector --config D:\elsewhere\connector.json
 ```
 
 Use the existing role configuration fields, but **omit `asset`** for the standalone executable. External native-asset overrides are rejected. Source-mode configuration still requires its explicit `asset`. State directories are created on initialization; configuration files and their directory must already be owner-private, with the current Windows user's SID as owner and no other allow entries. Ordinary inherited default permissions may not satisfy that contract. For a new dedicated configuration directory/file, PowerShell can apply the same owner-only policy:
@@ -68,7 +68,7 @@ Use the existing role configuration fields, but **omit `asset`** for the standal
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 # Create a NEW dedicated directory; write your nonsecret JSON configuration there.
 # Run for the directory first, then for each new host.json/connector.json file:
-$path = 'C:/axbridge-private'
+$path = Join-Path $env:USERPROFILE '.axbridge'   # ~/.axbridge: the default private root; --config may point elsewhere
 $directory = (Get-Item -LiteralPath $path).PSIsContainer
 $acl = if ($directory) { New-Object System.Security.AccessControl.DirectorySecurity } else { New-Object System.Security.AccessControl.FileSecurity }
 $acl.SetOwner($sid)
@@ -98,10 +98,10 @@ Requires Windows 10+, Bun, Windows PowerShell/.NET and verified frp 0.72.0 binar
 
 ```sh
 bun run start --help
-bun run start host --config C:/axbridge-private/host.json --init
-bun run start host --config C:/axbridge-private/host.json
-bun run start connector --config C:/axbridge-private/connector.json --init
-bun run start connector --config C:/axbridge-private/connector.json
+bun run start host --init                    # default %USERPROFILE%\.axbridge\host.json
+bun run start host
+bun run start connector --init
+bun run start connector --config D:/elsewhere/connector.json
 ```
 
 Configuration and its parent directory must be owner-private and link-free. Strict schemas live in `src/config/launch.ts`; do not put credentials in configuration. Both roles require an absolute `stateDirectory` and an `asset` containing absolute `path`/`noticesPath` plus the reviewed executable's SHA-256. The launcher verifies/caches supplied bytes; it does not download an engine. `development:true` permits literal `127.0.0.1` HTTP only, never remote HTTP.
