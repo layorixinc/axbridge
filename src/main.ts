@@ -44,11 +44,14 @@ async function run(args: string[]) {
     await runHostServiceCommand(command, config); return;
   }
   const secrets = await readSecrets(command, config.role === 'connector' ? config.localEndpoint : undefined);
-  const controller = new AbortController(), dispose = shutdownInput(controller);
+  // Host --init is a finite operation: no stop prompt. Connector --init enrolls and then keeps serving, so it keeps the prompt.
+  const finite = config.role === 'host' && command.init;
+  const controller = new AbortController(), dispose = finite ? () => {} : shutdownInput(controller);
   try {
     status('starting', { role: config.role });
     if (config.role === 'host') { const { launchHost } = await import('./app/launch-host'); await launchHost(config, secrets, command.init, controller.signal); }
     else { const { launchConnector } = await import('./app/launch-connector'); await launchConnector(config, secrets, command.init, controller.signal); }
+    if (finite) status('next', { role: 'host', hint: 'Initialization complete. Start serving with: host (terminal) or host --protect-unlock then host --install-service logon (unattended)' });
   } catch (error) {
     const outcome = launchOutcome(error, controller.signal);
     if (outcome.code !== 0) throw error;
