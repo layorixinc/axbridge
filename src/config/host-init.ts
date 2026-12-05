@@ -6,11 +6,10 @@ import { HostLaunchConfigSchema } from './launch';
 import { privateDirectory, writePrivate } from '../secrets/vault-files';
 
 export interface HostAnswers { publicOrigin: string; bridgeIds: string; ownerEmail: string }
-const answers = z.object({
-  publicOrigin: z.string().trim().url().refine(value => { const url = new URL(value); return url.protocol === 'https:' && url.origin === value.replace(/\/$/, '') && !url.search && !url.hash; }, 'HTTPS origin without path'),
-  bridgeIds: z.string().transform(value => value.split(/[\s,]+/).filter(Boolean)).pipe(z.array(z.string().refine(isBridgeId)).min(1).max(128)),
-  ownerEmail: z.email().max(254),
-}).strict();
+const originAnswer = z.string().trim().min(1, 'An origin is required').refine(value => { try { const url = new URL(value); return url.protocol === 'https:' && url.origin === value.replace(/\/$/, '') && !url.search && !url.hash; } catch { return false; } }, 'Use an HTTPS origin without a path, for example https://axbridge.axsdk.ai');
+const bridgeAnswer = z.string().transform(value => value.split(/[\s,]+/).filter(Boolean)).pipe(z.array(z.string().refine(isBridgeId, 'Bridge names use lowercase letters, digits and hyphens')).min(1, 'At least one bridge name is required').max(128));
+const emailAnswer = z.string().trim().pipe(z.email('Enter a valid email address').max(254));
+const answers = z.object({ publicOrigin: originAnswer, bridgeIds: bridgeAnswer, ownerEmail: emailAnswer }).strict();
 
 /** Only the values a host cannot know are asked; ports match the documented Cloudflare routes and leave three forward ports per bridge. */
 export function buildHostConfig(input: HostAnswers, home: string) {
@@ -31,11 +30,20 @@ export async function ensureHostConfig(options: { path: string; isDefault: boole
   if (!options.isDefault || !options.interactive) return 'missing';
   const home = dirname(options.path);
   try { await privateDirectory(home, true); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; await privateDirectory(home, false); }
-  const config = buildHostConfig({
-    publicOrigin: await options.ask('Public HTTPS origin (for example https://axbridge.axsdk.ai)'),
-    bridgeIds: await options.ask('Bridge names, comma separated (for example canvas)'),
-    ownerEmail: await options.ask('Owner sign-in email'),
-  }, home);
+  // Each answer is checked as soon as it is given; a bad one is re-asked with the reason, bounded to avoid an endless loop.
+  const answer = async <T>(label: string, schema: z.ZodType<T, string>): Promise<T> => {
+    let prompt = label;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const parsed = schema.safeParse(await options.ask(prompt));
+      if (parsed.success) return parsed.data;
+      prompt = `${parsed.error.issues[0]?.message ?? 'Invalid value'}. ${label} (again)`;
+    }
+    throw new Error('Too many invalid answers; nothing was written');
+  };
+  const publicOrigin = await answer('Public HTTPS origin (for example https://axbridge.axsdk.ai)', originAnswer);
+  const bridgeIds = await answer('Bridge names, comma separated (for example canvas)', bridgeAnswer);
+  const ownerEmail = await answer('Owner sign-in email', emailAnswer);
+  const config = buildHostConfig({ publicOrigin, bridgeIds: bridgeIds.join(','), ownerEmail }, home);
   await writePrivate(options.path, new TextEncoder().encode(JSON.stringify(config, null, 2) + '\n'));
   return 'created';
 }
