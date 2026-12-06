@@ -11,7 +11,7 @@ axbridge publishes a web app or MCP server that runs on your own computer as an 
 | Understand what axbridge does and does not do | [Overview](overview) |
 | Run the host (the part that owns the public address) | [Host setup](host) |
 | Connect an app on this or another PC | [Connect a local app](connect) |
-| Expose an axcanvas instance | [axcanvas](axcanvas) |
+| Import a server's tool manifest; expose axcanvas | [Tool manifests](axcanvas) |
 | Let Claude web or ChatGPT use a bridge | [Cloud agents](clients) |
 | Keep it running, renew, revoke, remove | [Operate](operate) |
 | Know the limits before relying on it | [Limits](limits) |

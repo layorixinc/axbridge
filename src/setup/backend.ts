@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { readdir } from 'node:fs/promises';
 import { openSetupRepository, type ProfileHandle } from './repository';
 import { SetupError, type SetupBackend, type SetupProfile } from './contracts';
-import { buildAxcanvasPublication } from '../adapters/axcanvas';
+import { importToolManifest } from '../mcp/manifest';
 import { discoverTools, openPublication, testPublication } from '../mcp/publication';
 import { createConnectorStore } from '../storage/connector-store';
 import { enrollConnector, renewConnector, ConnectorEnrollmentError } from '../connector/client';
@@ -61,11 +61,12 @@ export async function createSetupBackend(options: { directory: string; signal: A
    if (!input.consent) return Promise.reject(new SetupError(403, 'destination_consent_required'));
    return scoped(input.profileId, input.endpoint, input.bearerToken, signal, (signal, bearer) => discoverTools(input.endpoint, signal, bearer));
   },
-  adapt: (input, signal) => {
+  manifest: (input, signal) => {
    if (!input.consent) return Promise.reject(new SetupError(403, 'destination_consent_required'));
-   return scoped(undefined, input.origin + '/api', undefined, signal, async signal => {
-    try { return await buildAxcanvasPublication({ origin: input.origin, allowWrites: input.allowWrites, signal }); }
-    catch (e) { const code = e instanceof Error && /^canvas_[a-z_]+$/.test(e.message) ? e.message : 'canvas_adapter_failed'; throw new SetupError(400, code); }
+   let origin: string; try { origin = new URL(input.url).origin; } catch { return Promise.reject(new SetupError(400, 'manifest_origin_rejected')); }
+   return scoped(undefined, origin + '/', undefined, signal, async signal => {
+    try { return await importToolManifest(input.url, signal); }
+    catch (e) { throw new SetupError(400, e instanceof Error && /^manifest_[a-z_]+$/.test(e.message) ? e.message : 'manifest_rejected'); }
    });
   },
   create: (input, signal) => locked(async () => {

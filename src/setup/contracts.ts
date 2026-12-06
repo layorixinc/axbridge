@@ -23,7 +23,8 @@ export interface SetupProfile {
 export interface SetupBackend {
   list(): Promise<SetupProfile[]>;
   discover(input: { endpoint: string; bearerToken?: string; consent: boolean; profileId?: string }, signal: AbortSignal): Promise<DiscoveredTool[]>;
-  adapt(input: { adapter: 'axcanvas'; origin: string; allowWrites: boolean; consent: boolean }, signal: AbortSignal): Promise<Publication>;
+  /** Import a local server's tool manifest as an all-disabled HTTP publication. */
+  manifest(input: { url: string; consent: boolean }, signal: AbortSignal): Promise<Publication>;
   create(input: { displayName: string; hostOrigin: string; tunnelOrigin: string; publication: Publication; passphrase: string;
     confirmPassphrase: string; enrollmentToken: string; upstreamBearerToken?: string; consent: boolean }, signal: AbortSignal): Promise<SetupProfile>;
   unlock(input: { id: string; passphrase: string }, signal: AbortSignal): Promise<SetupProfile>;

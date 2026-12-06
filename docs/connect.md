@@ -27,13 +27,14 @@ On the host's `/owner` page, create the bridge (if needed), **Publish** it and *
 | Profile name | Any local label |
 | axbridge host origin | The host's public origin, e.g. `https://axbridge.axsdk.ai` |
 | Connector tunnel origin | The connector origin, e.g. `https://connect-axbridge.axsdk.ai` |
-| Publication type | **Existing MCP server**, **HTTP API functions**, or **axcanvas canvas (reviewed adapter)** |
-| Exact local endpoint | A literal loopback address with a port, e.g. `http://127.0.0.1:5555/mcp`. For axcanvas, the origin only (see [axcanvas](axcanvas)). |
+| Publication type | **Existing MCP server**, **HTTP API functions**, or **Tool manifest (local server)** |
+| Exact local endpoint | A literal loopback address with a port, e.g. `http://127.0.0.1:5555/mcp`. For a manifest, the server's endpoint (replaced by the manifest's own on import). |
+| Tool manifest URL | Manifest mode only: e.g. `http://127.0.0.1:43821/api/agent/v1/axbridge-manifest.json` (see [Tool manifests](axcanvas)) |
 | Upstream bearer credential | Only if the local app requires one. It is used for discovery and cleared afterwards; enter it again when saving. |
 
 Tick **I approve contacting this exact local endpoint**, then:
 
-- **Discover MCP tools** (MCP server) or **Import axcanvas tools** (axcanvas) lists the app's tools in a table. **Every tool starts unchecked.**
+- **Discover MCP tools** (MCP server) or **Import tool manifest** (manifest) lists the app's tools in a table. **Every tool starts unchecked.**
 - **Add HTTP function** (HTTP API) adds one operation at a time with its method, path beneath the endpoint, and argument bindings.
 
 ## Choosing tools
