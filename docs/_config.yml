@@ -1,0 +1,10 @@
+title: axbridge
+description: Publish a local web app or MCP server as an authenticated remote MCP service, without opening inbound ports.
+baseurl: "/axbridge"
+url: "https://layorixinc.github.io"
+remote_theme: pages-themes/minimal@v0.2.0
+plugins:
+  - jekyll-remote-theme
+show_downloads: false
+exclude:
+  - README.md
