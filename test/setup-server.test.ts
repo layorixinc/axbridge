@@ -7,7 +7,7 @@ async function fixture() {
   const backend: SetupBackend = {
     async list() { calls++; return []; },
     async discover() { calls++; throw new SetupError(400, 'test_discovery_rejected'); },
-    async adapt() { calls++; throw new SetupError(404, 'canvas_session_not_found'); },
+    async adapt() { calls++; throw new SetupError(400, 'canvas_unavailable'); },
     async create() { calls++; throw new SetupError(400, 'test_creation_rejected'); },
     async unlock() { calls++; throw new SetupError(403, 'unlock_failed'); },
     async update() { calls++; throw new SetupError(409, 'revision_conflict'); },
@@ -64,16 +64,19 @@ test('setup mutations require same-origin JSON, bounded bodies and secret-free e
   } finally { await f.close(); }
 });
 
-test('axcanvas adapt route requires the local capability and rejects invalid session labels before the backend', async () => {
+test('axcanvas adapt route requires the local capability and refuses session or principal bindings before the backend', async () => {
   const f = await fixture();
   try {
     const capability = await f.bootstrap(), headers = { origin: f.origin, authorization: 'Bearer ' + capability, 'content-type': 'application/json' };
-    const body = (sessionId: string) => JSON.stringify({ adapter: 'axcanvas', origin: 'http://127.0.0.1:43821', sessionId, allowWrites: false, consent: true });
-    const anonymous = await fetch(f.origin + '/api/adapt', { method: 'POST', headers: { origin: f.origin, 'content-type': 'application/json' }, body: body('x') });
+    const body = (extra: Record<string, unknown> = {}) => JSON.stringify({ adapter: 'axcanvas', origin: 'http://127.0.0.1:43821', allowWrites: false, consent: true, ...extra });
+    const anonymous = await fetch(f.origin + '/api/adapt', { method: 'POST', headers: { origin: f.origin, 'content-type': 'application/json' }, body: body() });
     expect(anonymous.status).toBe(401); await anonymous.body?.cancel();
-    const invalid = await fetch(f.origin + '/api/adapt', { method: 'POST', headers, body: body('../escape') });
-    expect(invalid.status).toBe(400); await invalid.body?.cancel(); expect(f.calls()).toBe(0);
-    const missing = await fetch(f.origin + '/api/adapt', { method: 'POST', headers, body: body('approved-session') });
-    expect(missing.status).toBe(404); expect(await missing.json()).toEqual({ code: 'canvas_session_not_found' }); expect(f.calls()).toBe(1);
+    for (const extra of [{ sessionId: 'approved-session' }, { principals: { [JSON.stringify(['https://issuer.example/auth', 'a'])]: 'a' } }]) {
+      const refused = await fetch(f.origin + '/api/adapt', { method: 'POST', headers, body: body(extra) });
+      expect(refused.status).toBe(400); await refused.body?.cancel();
+    }
+    expect(f.calls()).toBe(0);
+    const reached = await fetch(f.origin + '/api/adapt', { method: 'POST', headers, body: body() });
+    expect(reached.status).toBe(400); expect(await reached.json()).toEqual({ code: 'canvas_unavailable' }); expect(f.calls()).toBe(1);
   } finally { await f.close(); }
 });

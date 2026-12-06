@@ -61,8 +61,8 @@ export async function createSetupBackend(options: { directory: string; signal: A
   adapt: (input, signal) => {
    if (!input.consent) return Promise.reject(new SetupError(403, 'destination_consent_required'));
    return scoped(undefined, input.origin + '/api', undefined, signal, async signal => {
-    try { return await buildAxcanvasPublication({ origin: input.origin, ...(input.principals ? { principals: input.principals } : { sessionId: input.sessionId! }), allowWrites: input.allowWrites, signal }); }
-    catch (e) { const code = e instanceof Error && /^canvas_[a-z_]+$/.test(e.message) ? e.message : 'canvas_adapter_failed'; throw new SetupError(code === 'canvas_session_not_found' ? 404 : 400, code); }
+    try { return await buildAxcanvasPublication({ origin: input.origin, allowWrites: input.allowWrites, signal }); }
+    catch (e) { const code = e instanceof Error && /^canvas_[a-z_]+$/.test(e.message) ? e.message : 'canvas_adapter_failed'; throw new SetupError(400, code); }
    });
   },
   create: (input, signal) => locked(async () => {

@@ -85,7 +85,7 @@ function argumentValue(args: Record<string, unknown>, name: string) {
   if (!Object.hasOwn(args, name)) throw new Error('missing_mapped_argument');
   return args[name];
 }
-function requestFor(policy: Publication, tool: PublicationTool, args: Record<string, unknown>, principalId?: string) {
+function requestFor(policy: Publication, tool: PublicationTool, args: Record<string, unknown>) {
   if (tool.mapping.kind !== 'http') throw new Error('invalid_http_mapping');
   const map = tool.mapping, target = new URL(policy.endpoint), prefix = target.pathname.replace(/\/$/, '');
   const path = map.path.replace(/\{([A-Za-z_][A-Za-z0-9_.-]{0,63})\}/g, (_match, key: string) => {
@@ -97,13 +97,7 @@ function requestFor(policy: Publication, tool: PublicationTool, args: Record<str
   });
   target.pathname = prefix + path;
   if (target.origin !== new URL(policy.endpoint).origin || !target.pathname.startsWith(prefix + '/')) throw new Error('http_path_escape');
-  const bind = (binding: { argument: string } | { literal: JsonValue } | { fromPrincipal: string }) => {
-    if ('argument' in binding) return argumentValue(args, binding.argument);
-    if ('literal' in binding) return binding.literal;
-    const entry = principalId === undefined ? undefined : policy.principals?.[principalId];
-    if (!entry || !Object.hasOwn(entry, binding.fromPrincipal)) throw new Error('tool_forbidden');
-    return entry[binding.fromPrincipal]!;
-  };
+  const bind = (binding: { argument: string } | { literal: JsonValue }) => 'argument' in binding ? argumentValue(args, binding.argument) : binding.literal;
   for (const [key, binding] of Object.entries(map.query)) {
     const value = bind(binding);
     if (value !== null && !['string', 'number', 'boolean'].includes(typeof value)) throw new Error('invalid_query_argument');
@@ -112,13 +106,14 @@ function requestFor(policy: Publication, tool: PublicationTool, args: Record<str
   const body = Object.fromEntries(Object.entries(map.body).map(([key, binding]) => [key, bind(binding)]));
   return { target, method: map.method, body: ['GET', 'HEAD'].includes(map.method) ? undefined : JSON.stringify(body) };
 }
+/** The authenticated principal (host-assigned identity) is forwarded only as the trusted header; the application decides what that principal may read or modify. */
 async function httpCall(policy: Publication, tool: PublicationTool, args: Record<string, unknown>, signal: AbortSignal, token?: string, principalId?: string): Promise<CallToolResult> {
   let request: ReturnType<typeof requestFor>;
-  try { request = requestFor(policy, tool, args, principalId); } // Invalid destination/binding is rejected before fetch.
-  catch (error) { return errorResult(error instanceof Error && error.message === 'tool_forbidden' ? 'tool_forbidden' : 'invalid_tool_arguments'); }
+  try { request = requestFor(policy, tool, args); } // Invalid destination/binding is rejected before fetch.
+  catch { return errorResult('invalid_tool_arguments'); }
   try {
     const response = await fetch(request.target, { method: request.method, body: request.body, redirect: 'error', proxy: false, signal,
-      headers: { accept: 'application/json, text/plain', ...(request.body ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: 'Bearer ' + token } : {}) } });
+      headers: { accept: 'application/json, text/plain', ...(request.body ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: 'Bearer ' + token } : {}), ...(principalId ? { 'x-axbridge-principal': principalId } : {}) } });
     const text = await limitedText(response);
     let value: unknown = text;
     if (response.headers.get('content-type')?.split(';')[0]?.trim() === 'application/json') value = JSON.parse(text);

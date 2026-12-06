@@ -35,7 +35,7 @@ export const endpointSchema = z.string().max(2048).refine(localEndpoint);
 export const objectSchema = z.custom<Record<string, JsonValue>>(value => Boolean(value && typeof value === 'object'
   && !Array.isArray(value) && (value as Record<string, unknown>).type === 'object' && jsonSafe(value, true)));
 const valueSchema = z.custom<JsonValue>(value => jsonSafe(value));
-const binding = z.union([z.object({ argument: identifier }).strict(), z.object({ literal: valueSchema }).strict(), z.object({ fromPrincipal: identifier }).strict()]);
+const binding = z.union([z.object({ argument: identifier }).strict(), z.object({ literal: valueSchema }).strict()]);
 const record = <T extends z.ZodType>(value: T) => z.record(identifier, value).refine(values => Object.keys(values).length <= 64);
 export function safePath(path: string): boolean {
   if (!path.startsWith('/') || path.startsWith('//') || /[\\?#\u0000-\u0020]/.test(path)) return false;
@@ -53,8 +53,7 @@ const mapping = z.discriminatedUnion('kind', [
 export const principalIdSchema = z.string().min(1).max(1024).refine(value => { try { const parsed = JSON.parse(value); return Array.isArray(parsed) && parsed.length === 2 && parsed.every(part => typeof part === 'string' && part.length > 0); } catch { return false; } });
 export const PublicationSchema = z.object({ version: z.literal(1), mode: z.enum(['mcp', 'http']), endpoint: endpointSchema,
   allowWrites: z.boolean(),
-  /** Per-principal application context (for example an approved canvas session); absent entries deny the principal. */
-  principals: z.record(principalIdSchema, record(valueSchema)).refine(values => Object.keys(values).length <= 64).optional(),
+  /** No per-principal application context: which records a principal may use is the application's decision, informed by the forwarded principal header. */
   tools: z.array(z.object({ name: identifier, description: z.string().min(1).max(2048),
     access: z.enum(['read', 'write']), enabled: z.boolean(), inputSchema: objectSchema, outputSchema: objectSchema.optional(), mapping }).strict()).min(1).max(32),
 }).strict().superRefine((policy, context) => {

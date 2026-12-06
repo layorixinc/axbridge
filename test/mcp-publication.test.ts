@@ -102,24 +102,25 @@ test('MCP discovery is read-only; the reviewed schema is enforced and upstream d
   } finally { await handler.close(); await app.stop(true); }
 });
 
-test('fromPrincipal bindings resolve per authenticated principal and refuse unknown or missing principals before any upstream call', async () => {
-  const bodies: unknown[] = [];
-  const app = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: async request => { bodies.push(await request.json()); return Response.json({ ok: true }); } });
-  const policy: Publication = { version: 1, mode: 'http', endpoint: app.url.origin + '/api', allowWrites: false,
-    principals: { [JSON.stringify(['https://issuer.example/auth', 'a'])]: { sessionId: 'session-a' }, [JSON.stringify(['https://issuer.example/auth', 'b'])]: { sessionId: 'session-b' } },
-    tools: [{ name: 'read', description: 'Read my session', access: 'read', enabled: true, inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-      mapping: { kind: 'http', method: 'POST', path: '/read', pathParams: {}, query: {}, body: { sessionId: { fromPrincipal: 'sessionId' }, actor: { literal: 'agent' } } } }] };
+test('the authenticated principal reaches the application only as the trusted header; per-principal context bindings are refused by the policy', async () => {
+  const seen: Array<{ principal: string | null; body: unknown }> = [];
+  const app = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: async request => { seen.push({ principal: request.headers.get('x-axbridge-principal'), body: await request.json() }); return Response.json({ ok: true }); } });
+  const base = { version: 1 as const, mode: 'http' as const, endpoint: app.url.origin + '/api', allowWrites: false,
+    tools: [{ name: 'read', description: 'Read a session', access: 'read' as const, enabled: true, inputSchema: { type: 'object', properties: { sessionId: { type: 'string' } }, required: ['sessionId'], additionalProperties: false },
+      mapping: { kind: 'http' as const, method: 'POST' as const, path: '/read', pathParams: {}, query: {}, body: { sessionId: { argument: 'sessionId' }, actor: { literal: 'agent' } } } }] };
+  expect(PublicationSchema.safeParse({ ...base, principals: { [JSON.stringify(['https://issuer.example/auth', 'a'])]: { sessionId: 'session-a' } } }).success).toBe(false);
+  expect(PublicationSchema.safeParse({ ...base, tools: [{ ...base.tools[0]!, mapping: { ...base.tools[0]!.mapping, body: { sessionId: { fromPrincipal: 'sessionId' } } } }] }).success).toBe(false);
+  const policy = PublicationSchema.parse(base);
   const lifetime = new AbortController(), publication = await openPublication({ policy, signal: lifetime.signal });
-  const call = async (principal?: string) => {
+  const call = async (sessionId: string, principal?: string) => {
     const client = new Client({ name: 'principal-test', version: '1' }, { versionNegotiation: { mode: 'legacy' } });
     await client.connect(new StreamableHTTPClientTransport(new URL(publication.endpoint), { requestInit: { headers: { authorization: publication.authorization, ...(principal ? { 'x-axbridge-principal': principal } : {}) } } }));
-    try { return await client.callTool({ name: 'read', arguments: {} }); } finally { await client.close(); }
+    try { return await client.callTool({ name: 'read', arguments: { sessionId } }); } finally { await client.close(); }
   };
   try {
-    expect((await call(JSON.stringify(['https://issuer.example/auth', 'a']))).isError).toBeFalsy(); expect((await call(JSON.stringify(['https://issuer.example/auth', 'b']))).isError).toBeFalsy();
-    expect(bodies).toEqual([{ sessionId: 'session-a', actor: 'agent' }, { sessionId: 'session-b', actor: 'agent' }]);
-    expect((await call(JSON.stringify(['https://issuer.example/auth', 'c']))).isError).toBe(true); expect((await call()).isError).toBe(true);
-    expect(bodies.length).toBe(2);
+    const a = JSON.stringify(['https://issuer.example/auth', 'a']);
+    expect((await call('any-session', a)).isError).toBeFalsy(); expect((await call('other-session')).isError).toBeFalsy();
+    expect(seen).toEqual([{ principal: a, body: { sessionId: 'any-session', actor: 'agent' } }, { principal: null, body: { sessionId: 'other-session', actor: 'agent' } }]);
   } finally { await publication.close(); await app.stop(true); }
 });
 

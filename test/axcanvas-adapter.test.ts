@@ -17,40 +17,31 @@ async function isolatedCanvas() {
  };
  return { origin, call, async close() { child.kill(); await child.exited; await rm(root, { recursive: true, force: true }); } };
 }
-test('axcanvas adapter binds one approved session, preserves upstream conflicts and refuses unknown sessions', async () => {
+test('axcanvas adapter is session-agnostic: callers open and address sessions through the published tools and upstream conflicts are preserved', async () => {
  const canvas = await isolatedCanvas(), signal = new AbortController().signal;
  try {
-  const sessionId = 'approved-' + crypto.randomUUID(), other = 'other-' + crypto.randomUUID();
-  expect((await canvas.call(sessionId, 'session_open', { title: 'Adapter proof' })).ok).toBe(true);
-  expect((await canvas.call(other, 'session_open', { title: 'Must stay isolated' })).ok).toBe(true);
-  await expect(buildAxcanvasPublication({ origin: canvas.origin, sessionId: 'missing-' + crypto.randomUUID(), allowWrites: true, signal })).rejects.toThrow('canvas_session_not_found');
-  const policy = await buildAxcanvasPublication({ origin: canvas.origin, sessionId, allowWrites: true, signal });
-  expect(policy.mode).toBe('http'); expect(policy.tools.map(t => t.name)).toContain('graph_commit');
+  const policy = await buildAxcanvasPublication({ origin: canvas.origin, allowWrites: true, signal });
+  expect(policy.mode).toBe('http'); expect(policy.tools.map(t => t.name)).toContain('graph_commit'); expect(policy.tools.map(t => t.name)).toContain('session_open');
   expect(policy.tools.find(t => t.name === 'graph_read')?.access).toBe('read'); expect(policy.tools.find(t => t.name === 'graph_commit')?.access).toBe('write');
-  expect(JSON.stringify(policy)).not.toContain('"pattern"');
-  const read = await testPublication({ policy, name: 'graph_read', args: { requestId: crypto.randomUUID(), arguments: {} }, confirmWrite: false, signal });
-  expect(read.isError).toBeFalsy(); expect((read.structuredContent as { result: { sessionId: string; revision: number } }).result.sessionId).toBe(sessionId);
-  // A model-supplied sessionId in arguments is rejected before any upstream request.
-  await expect(testPublication({ policy, name: 'graph_read', args: { requestId: crypto.randomUUID(), arguments: { sessionId: other } }, confirmWrite: false, signal })).rejects.toThrow('invalid_tool_arguments');
+  expect(JSON.stringify(policy)).not.toContain('"pattern"'); expect(JSON.stringify(policy)).not.toContain('fromPrincipal'); expect('principals' in policy).toBe(false);
+  // The publication never carries a session: the mapping forwards only requestId, the caller's sessionId and arguments, the fixed tool name and actor.
+  for (const tool of policy.tools) expect(tool.mapping.kind === 'http' && Object.keys(tool.mapping.body).sort()).toEqual(['actor', 'arguments', 'requestId', 'sessionId', 'tool']);
+  const first = 'first-' + crypto.randomUUID().slice(0, 8), second = 'second-' + crypto.randomUUID().slice(0, 8);
+  const opened = await testPublication({ policy, name: 'session_open', args: { requestId: crypto.randomUUID(), sessionId: first, arguments: { title: 'Opened through axbridge' } }, confirmWrite: true, signal });
+  expect(opened.isError).toBeFalsy();
+  expect((await canvas.call(first, 'graph_read', {})).ok).toBe(true);
+  await testPublication({ policy, name: 'session_open', args: { requestId: crypto.randomUUID(), sessionId: second, arguments: { title: 'Second session' } }, confirmWrite: true, signal });
+  const read = await testPublication({ policy, name: 'graph_read', args: { requestId: crypto.randomUUID(), sessionId: first, arguments: {} }, confirmWrite: false, signal });
+  expect(read.isError).toBeFalsy(); expect((read.structuredContent as { result: { sessionId: string } }).result.sessionId).toBe(first);
   const node = { id: 'adapter-node', kind: 'claim', label: 'Adapter', detail: 'Written through axbridge', status: 'proposed', sources: [] };
-  const commit = await testPublication({ policy, name: 'graph_commit', args: { requestId: crypto.randomUUID(), arguments: { baseRevision: 0, answerId: 'adapter-1', nodes: [node], edges: [] } }, confirmWrite: true, signal });
+  const commit = await testPublication({ policy, name: 'graph_commit', args: { requestId: crypto.randomUUID(), sessionId: first, arguments: { baseRevision: 0, answerId: 'adapter-1', nodes: [node], edges: [] } }, confirmWrite: true, signal });
   expect(commit.isError).toBeFalsy();
-  const stale = await testPublication({ policy, name: 'graph_commit', args: { requestId: crypto.randomUUID(), arguments: { baseRevision: 0, answerId: 'adapter-2', nodes: [node], edges: [] } }, confirmWrite: true, signal });
+  const stale = await testPublication({ policy, name: 'graph_commit', args: { requestId: crypto.randomUUID(), sessionId: first, arguments: { baseRevision: 0, answerId: 'adapter-2', nodes: [node], edges: [] } }, confirmWrite: true, signal });
   expect(stale.isError).toBe(true); expect((stale.structuredContent as { error: { code: string } }).error.code).toBe('REVISION_CONFLICT');
-  expect((await canvas.call(other, 'graph_read', {})).result?.revision).toBe(0);
-  expect((await canvas.call(sessionId, 'graph_read', {})).result?.revision).toBe(1);
+  expect((await canvas.call(second, 'graph_read', {})).result?.revision).toBe(0);
+  expect((await canvas.call(first, 'graph_read', {})).result?.revision).toBe(1);
+  // An unknown session is the application's answer, not the gateway's.
+  const unknown = await testPublication({ policy, name: 'graph_read', args: { requestId: crypto.randomUUID(), sessionId: 'missing-' + crypto.randomUUID().slice(0, 8), arguments: {} }, confirmWrite: false, signal });
+  expect(unknown.isError).toBe(true);
  } finally { await canvas.close(); }
-}, 60000);
-
-test('principal-bound adapter maps each principal to its own existing session and rejects unknown sessions', async () => {
-  const canvas = await isolatedCanvas(), signal = new AbortController().signal;
-  try {
-    const a = 'owner-' + crypto.randomUUID().slice(0, 8), b = 'member-' + crypto.randomUUID().slice(0, 8);
-    const pa = JSON.stringify(['https://issuer.example/auth', 'a']), pb = JSON.stringify(['https://issuer.example/auth', 'b']);
-    await canvas.call(a, 'session_open', { title: 'Owner canvas' }); await canvas.call(b, 'session_open', { title: 'Member canvas' });
-    await expect(buildAxcanvasPublication({ origin: canvas.origin, principals: { [pa]: a, [pb]: 'missing-' + crypto.randomUUID().slice(0, 8) }, allowWrites: false, signal })).rejects.toThrow('canvas_session_not_found');
-    const policy = await buildAxcanvasPublication({ origin: canvas.origin, principals: { [pa]: a, [pb]: b }, allowWrites: false, signal });
-    expect(policy.principals).toEqual({ [pa]: { sessionId: a }, [pb]: { sessionId: b } });
-    expect(policy.tools[0]!.mapping.kind === 'http' && policy.tools[0]!.mapping.body.sessionId).toEqual({ fromPrincipal: 'sessionId' });
-  } finally { await canvas.close(); }
 }, 60000);
