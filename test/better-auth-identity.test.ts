@@ -119,3 +119,39 @@ test('slow token uploads consume admission slots before their bodies are read', 
     for (const response of await Promise.all(requests)) await response.body?.cancel();
   }
 }, 30000);
+
+test('reopening with a changed hosted resource list migrates the existing hosted client instead of refusing to start', async () => {
+  const f = await fixture();
+  const callback = 'https://client.example/callback', profile = { id: 'test', name: 'Reviewed test client', redirectUris: [callback], applicationType: 'native' as const };
+  await f.identity!.close();
+  const first = await openBetterAuthIdentity({ ...f.options, initialize: false, hostedResources: ['https://host.axbridge.invalid/b/alpha/mcp'], hostedClients: [profile] });
+  const clientId = first.hostedClients[0]!.clientId; await first.close();
+  // The single shared resource replaces the per-bridge one: same client ID, resources updated, no refusal.
+  const migrated = await openBetterAuthIdentity({ ...f.options, initialize: false, hostedResources: ['https://host.axbridge.invalid/mcp'], hostedClients: [profile] });
+  cleanup.push(() => migrated.close());
+  expect(migrated.hostedClients[0]!.clientId).toBe(clientId);
+  expect(migrated.hostedResources).toEqual(['https://host.axbridge.invalid/mcp']);
+  // Full code + PKCE flow through the migrated client against the new resource: consent and token must accept the per-client link.
+  const { randomPKCECodeVerifier, calculatePKCECodeChallenge } = await import('openid-client');
+  const verifier = randomPKCECodeVerifier(), resource = 'https://host.axbridge.invalid/mcp';
+  const params = new URLSearchParams({ client_id: clientId, response_type: 'code', redirect_uri: callback, scope: 'bridge:access', resource,
+    code_challenge: await calculatePKCECodeChallenge(verifier), code_challenge_method: 'S256', state: 'x', prompt: 'consent' });
+  const initial = await migrated.handler(new Request(f.issuer + '/oauth2/authorize?' + params, { redirect: 'manual' }));
+  const loginUrl = new URL(initial.headers.get('location')!, f.issuer);
+  const login = await migrated.handler(new Request(f.issuer + '/sign-in/email', { method: 'POST', headers: { origin: new URL(f.issuer).origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ email: f.options.owner.email, password: f.options.owner.password }) }));
+  expect(login.status).toBe(200);
+  const cookie = login.headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
+  const consentView = await migrated.consentView(new Request(f.issuer + '/consent?' + new URLSearchParams({ oauth_query: loginUrl.search.slice(1) }), { headers: { cookie } }));
+  expect(consentView).not.toBeNull();
+  const consent = await migrated.handler(new Request(f.issuer + '/oauth2/consent', { method: 'POST', headers: { origin: new URL(f.issuer).origin, cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ accept: true, oauth_query: loginUrl.search.slice(1) }) }));
+  expect(consent.status).toBe(200);
+  const code = new URL((await consent.json() as { url: string }).url).searchParams.get('code')!;
+  const token = await migrated.handler(new Request(f.issuer + '/oauth2/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: clientId, grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: callback, resource }) }));
+  expect(token.status).toBe(200);
+  // A changed redirect URI (client identity) is still refused.
+  await migrated.close();
+  await expect(openBetterAuthIdentity({ ...f.options, initialize: false, hostedResources: ['https://host.axbridge.invalid/mcp'], hostedClients: [{ ...profile, redirectUris: ['https://other.example/cb'] }] })).rejects.toThrow();
+}, 30000);
