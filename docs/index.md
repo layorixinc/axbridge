@@ -31,4 +31,4 @@ Arrows show who opens each connection. The app's PC only ever connects outward.
 
 ## Status
 
-axbridge is in development. Everything described here has been exercised on Windows with the standalone executable; see [Limits](limits) for what has not been verified. The source and evidence live in the [repository](https://github.com/layorixinc/axbridge).
+axbridge is in development. Everything described here has been exercised on Windows with the standalone executable; see [Limits](limits) for what has not been verified. The source and evidence live in the [axbridge repository](https://github.com/layorixinc/axbridge); the example application is [axcanvas](https://github.com/layorixinc/axcanvas).

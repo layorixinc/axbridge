@@ -15,7 +15,7 @@ Everything runs on one Windows PC here. The host (public address) and the connec
 | Windows 10/11 x64 | The packaged `axbridge.exe` is Windows-only today |
 | `axbridge.exe` | Build from source with `bun run build:windows` (no public download yet); it embeds frp 0.72.0 |
 | A public HTTPS hostname routed to this PC | The reference setup uses Cloudflare Tunnel with two hostnames: `axbridge.axsdk.ai` → `127.0.0.1:18080` and `connect-axbridge.axsdk.ai` → `127.0.0.1:17000`. axbridge never changes DNS or the tunnel |
-| axcanvas running | `http://127.0.0.1:43821` in this guide |
+| axcanvas running | `http://127.0.0.1:43821` in this guide; source at [github.com/layorixinc/axcanvas](https://github.com/layorixinc/axcanvas) |
 
 ## 1. Initialize the host (once)
 

@@ -46,7 +46,7 @@ Rules at import: fetched over loopback without redirects, at most 256 KiB and 32
 
 ## axcanvas
 
-axcanvas serves its manifest at `GET /api/agent/v1/axbridge-manifest.json`, generated from its tool registry: one HTTP function per tool, with the agent envelope (`requestId`, `sessionId` where the tool needs a session, `arguments`, fixed `tool` and `actor: agent`). A practical minimum for an agent that should read and write canvases:
+[axcanvas](https://github.com/layorixinc/axcanvas) (source: `github.com/layorixinc/axcanvas`) is the reference application. It serves its manifest at `GET /api/agent/v1/axbridge-manifest.json`, generated from its tool registry: one HTTP function per tool, with the agent envelope (`requestId`, `sessionId` where the tool needs a session, `arguments`, fixed `tool` and `actor: agent`). A practical minimum for an agent that should read and write canvases:
 
 - `session_list` (read) – lists every session with title, revision and canvasUrl
 - `session_open` (write) – creates a session
