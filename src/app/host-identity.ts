@@ -178,9 +178,9 @@ export function startHostIdentityServer(options: {
       if (active >= 8) return json({ code: 'identity_busy' }, 429);
       active++;
       try {
-        const url = new URL(request.url), path = url.pathname;
+        const url = new URL(request.url), path = url.pathname === '/token' ? '/auth/oauth2/token' : url.pathname; // root fallback token endpoint (MCP spec) shares the canonical path
         const canonical = new Request(options.publicOrigin + path + url.search, request);
-        const queryPaths = ['/auth/oauth2/authorize', '/auth/login', '/auth/consent'];
+        const queryPaths = ['/auth/oauth2/authorize', '/auth/login', '/auth/consent', '/authorize'];
         if (url.search && !queryPaths.includes(path)) return json({ code: 'query_credentials_not_supported' }, 400);
         if (['access_token', 'refresh_token', 'client_secret', 'password', 'code_verifier'].some(key => url.searchParams.has(key)))
           return json({ code: 'query_credentials_not_supported' }, 400);
@@ -217,8 +217,15 @@ export function startHostIdentityServer(options: {
           return match && options.policy.hasBridge(match[1]!) ? json({ resource: options.policy.resources[0], authorization_servers: [options.identity.issuer],
             scopes_supported: [...HOSTED_SCOPES], bearer_methods_supported: ['header'] }) : json({ code: 'unknown_resource' }, 404);
         }
-        if (request.method === 'GET' && path === '/.well-known/oauth-authorization-server/auth')
+        if (request.method === 'GET' && ['/.well-known/oauth-authorization-server/auth', '/.well-known/oauth-authorization-server', '/.well-known/openid-configuration'].includes(path))
           return options.identity.handler(new Request(options.identity.issuer + '/.well-known/oauth-authorization-server', request));
+        // MCP-spec fallback endpoints at the origin root (used by clients that skip resource metadata): same issuer, same checks.
+        if (request.method === 'GET' && path === '/authorize') {
+          // A client that skipped resource metadata also omits the resource indicator; the host has exactly one hosted resource, so default to it (the token's audience).
+          const forwarded = new URLSearchParams(url.search); if (!forwarded.has('resource')) forwarded.set('resource', options.policy.resources[0]!);
+          return Response.redirect(options.identity.issuer + '/oauth2/authorize?' + forwarded, 302);
+        }
+        if (path === '/register') return json({ code: 'dynamic_registration_unsupported' }, 404);
         if (path === '/owner/access-token' || /^\/owner\/hosted-clients\/(revoke|reset)$/.test(path)) {
           if (!options.ready()) return json({ code: 'host_starting' }, 503);
           if (request.method !== 'POST' || request.headers.get('origin') !== options.publicOrigin) return json({ code: 'owner_origin_forbidden' }, 403);

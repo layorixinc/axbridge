@@ -98,3 +98,54 @@ test('owner code/PKCE/consent and rotated refresh yield bridge-only policy; revo
     const escalation = await exchange({ grant_type: 'client_credentials', scope: 'bridge:manage' }); expect(escalation.status).not.toBe(200);
   } finally { await listener?.close(); await backend?.close(); authority?.close(); await identity?.close(); catalog.close(); await vault.close(); await rm(root, { recursive: true, force: true }); }
 }, 90000);
+
+// Claude's current connector flow ignores resource metadata and uses the MCP fallback endpoints at the origin root, without a resource indicator.
+test('root fallback metadata and endpoints complete code/PKCE/token without a resource parameter and still yield the hosted-resource policy', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'axbridge-root-fallback-')), port = await freePort(), origin = `http://127.0.0.1:${port}`;
+  const issuer = origin + '/auth', resource = origin + '/mcp', callback = origin + '/callback';
+  const password = crypto.randomUUID(), email = 'fallback-owner@axbridge.invalid';
+  const vault = await createVault({ directory: join(root, 'vault'), passphrase: crypto.randomUUID() });
+  const catalog = openCredentialStore(join(root, 'credentials.sqlite'));
+  let identity: Awaited<ReturnType<typeof openBetterAuthIdentity>> | undefined, authority: ReturnType<typeof createCredentialAuthority> | undefined;
+  let backend: Awaited<ReturnType<typeof startHostIdentityServer>> | undefined, listener: Awaited<ReturnType<typeof startHostListener>> | undefined;
+  try {
+    identity = await openBetterAuthIdentity({ directory: join(root, 'identity'), issuer, secret: crypto.randomUUID(), owner: { email, password }, vault,
+      ownerResource: 'https://owner.example/resource', connectorResource: 'https://connector.example/resource', initialize: true, allowLoopbackHttp: true,
+      hostedResources: [resource], hostedClients: [{ id: 'test', name: 'Reviewed test client', redirectUris: [callback], applicationType: 'native' }] });
+    const instance = identity;
+    authority = createCredentialAuthority({ store: catalog, allowLoopbackHttp: true, ownerBridges: () => ['alpha'],
+      trust: [{ use: 'agent', issuer, audience: 'https://owner.example/resource', jwksUrl: issuer + '/jwks', algorithms: ['RS256'] }, { use: 'agent', issuer, audience: resource, jwksUrl: issuer + '/jwks', algorithms: ['RS256'] }], jwksFetch: (url, request) => instance.handler(new Request(url, request)) });
+    const policy = await createHostTokenPolicy(identity, authority, catalog, memoryCatalog('owner', ['alpha']));
+    backend = startHostIdentityServer({ publicOrigin: origin, identity, policy, ready: () => true });
+    listener = await startHostListener({ publicOrigin: origin, port, identity: backend.url });
+    const clientId = identity.hostedClients[0]!.clientId;
+    for (const path of ['/.well-known/oauth-authorization-server', '/.well-known/openid-configuration']) {
+      const response = await fetch(origin + path); expect(response.status).toBe(200);
+      const metadata = await response.json() as { issuer: string; authorization_endpoint: string; token_endpoint: string };
+      expect(metadata.issuer).toBe(issuer); expect(metadata.authorization_endpoint).toBe(issuer + '/oauth2/authorize'); expect(metadata.token_endpoint).toBe(issuer + '/oauth2/token');
+    }
+    expect((await fetch(origin + '/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(404);
+    let cookie = '';
+    const json = (body: unknown) => ({ method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' }, body: JSON.stringify(body), redirect: 'manual' as const });
+    const verifier = randomPKCECodeVerifier(), state = crypto.randomUUID();
+    const params = new URLSearchParams({ client_id: clientId, response_type: 'code', redirect_uri: callback, scope: 'bridge:access',
+      code_challenge: await calculatePKCECodeChallenge(verifier), code_challenge_method: 'S256', state });
+    const hop = await fetch(origin + '/authorize?' + params, { redirect: 'manual' });
+    expect(hop.status).toBe(302); const canonical = new URL(hop.headers.get('location')!, origin);
+    expect(canonical.pathname).toBe('/auth/oauth2/authorize'); expect(canonical.searchParams.get('code_challenge')).toBe(params.get('code_challenge'));
+    const initial = await fetch(canonical, { redirect: 'manual' });
+    expect([302, 303]).toContain(initial.status);
+    let location = new URL(initial.headers.get('location')!, origin); expect(location.pathname).toBe('/auth/login');
+    const login = await fetch(origin + '/auth/sign-in/email', json({ email, password, oauth_query: location.search.slice(1) }));
+    expect(login.status).toBe(200); cookie = login.headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
+    location = new URL((await login.json() as { url: string }).url, origin); expect(location.pathname).toBe('/auth/consent');
+    const consent = await fetch(origin + '/auth/oauth2/consent', json({ accept: true, oauth_query: location.search.slice(1) })); expect(consent.status).toBe(200);
+    const returned = new URL((await consent.json() as { url: string }).url); expect(returned.searchParams.get('state')).toBe(state);
+    const token = await fetch(origin + '/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: clientId, grant_type: 'authorization_code', code: returned.searchParams.get('code')!, code_verifier: verifier, redirect_uri: callback }) });
+    expect(token.status).toBe(200);
+    const issued = await token.json() as { access_token: string };
+    const lease = await authority.verify({ use: 'agent', authorization: 'Bearer ' + issued.access_token });
+    expect(lease?.bridgeIds).toEqual(['alpha']); expect(lease?.capabilities).toEqual(['bridge:access']);
+  } finally { await listener?.close(); await backend?.close(); authority?.close(); await identity?.close(); catalog.close(); await vault.close(); await rm(root, { recursive: true, force: true }); }
+}, 90000);
