@@ -898,3 +898,7 @@ Real wizard (loopback harness, isolated axcanvas, actual Chromium): after import
 ## Documentation site
 
 `docs/` is an English user guide (overview, host, connect, axcanvas, cloud agents, operate, limits) for GitHub Pages using the `pages-themes/minimal` remote theme, deployed by `.github/workflows/pages.yml` from `docs/` on pushes to `main`. Every command and path in it is taken from README-verified runs. The site build itself has only been checked locally for front matter and internal links (no Ruby/Jekyll/Docker on this machine); the first Actions run on GitHub is the real build proof. Enabling Pages (Settings → Pages → Source: GitHub Actions) is a repository setting, not done here.
+
+### Observed session_list integration
+
+axcanvas gained `session_list` (commit `c704d86` in that repository, explicitly approved contract change). Importing it exposed an axbridge defect: the adapter bound `sessionId` into every request body, so a session-free tool failed with `missing_mapped_argument` before any upstream call. Red-first regression (`tools_list`/`session_list` publish without `sessionId` in schema or body; `graph_read` still requires it) failed, then passed after the mapping follows the registry's `sessionRequired` flag. Live: a native MCP client over an open publication against the rebuilt axcanvas dist listed zero sessions, created two through `session_open`, committed to one, and `session_list` returned both newest-first with revisions 1 and 0 and canvas URLs; temporary state removed. Not repeated: public/second-PC run.

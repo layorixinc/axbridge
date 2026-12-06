@@ -16,6 +16,7 @@ axcanvas is the reference app. Its HTTP tool registry (`tools_list`) is imported
 
 Tick the endpoint approval, click **Import axcanvas tools**, then select tools in the table. A practical minimum for an agent that should read and write canvases:
 
+- `session_list` (read) – lists every session with title, revision and canvasUrl; the agent needs this to find existing canvases
 - `session_open` (write) – creates a session; required for agents that start new canvases
 - `graph_read`, `feedback_read` (read)
 - `graph_commit` (write)
@@ -24,7 +25,7 @@ Tick **Allow explicitly enabled write tools** before selecting write tools. Then
 
 ## Sessions
 
-axbridge does not know or choose axcanvas sessions. Every published tool takes a `sessionId` argument that the calling agent supplies; `session_open` creates one. Whether a given sign-in may use a given session is axcanvas's decision, informed by the `x-axbridge-principal` header that axbridge forwards. axcanvas currently does not restrict sessions, so **everyone admitted to the bridge reaches every session on that canvas server, including creating new ones**. The wizard states this on screen.
+axbridge does not know or choose axcanvas sessions. Every session-bound tool takes a `sessionId` argument that the calling agent supplies; `session_list` enumerates existing sessions and `session_open` creates one. `tools_list` and `session_list` take no session. Whether a given sign-in may use a given session is axcanvas's decision, informed by the `x-axbridge-principal` header that axbridge forwards. axcanvas currently does not restrict sessions, so **everyone admitted to the bridge reaches every session on that canvas server, including creating new ones**. The wizard states this on screen.
 
 If you need per-user canvases, that isolation belongs in axcanvas, keyed on the forwarded principal; it is not something axbridge emulates.
 

@@ -48,12 +48,12 @@ export async function buildAxcanvasPublication(options: { origin: string; allowW
   if (selected && !selected.has(descriptor.name)) continue;
   const input = reviewed(descriptor.inputSchema);
   if (!input || typeof input !== 'object' || Array.isArray(input) || input.type !== 'object' || Buffer.byteLength(JSON.stringify(input)) > MAX_SCHEMA || !jsonSafe(input, true)) throw new Error('canvas_schema_rejected');
-  const required = ['requestId', 'arguments', ...(descriptor.sessionRequired ? ['sessionId'] : [])];
+  const session = descriptor.sessionRequired;
   tools.push({ name: descriptor.name, description: descriptor.description, access: descriptor.annotations.readOnlyHint ? 'read' : 'write', enabled: true,
-   inputSchema: { type: 'object', additionalProperties: false, required,
-    properties: { requestId: { type: 'string', minLength: 1, maxLength: 256, description: 'Unique per request. Replay a successful request only with its exact original body.' }, sessionId: sessionIdInput, arguments: input } },
+   inputSchema: { type: 'object', additionalProperties: false, required: session ? ['requestId', 'arguments', 'sessionId'] : ['requestId', 'arguments'],
+    properties: { requestId: { type: 'string', minLength: 1, maxLength: 256, description: 'Unique per request. Replay a successful request only with its exact original body.' }, ...(session ? { sessionId: sessionIdInput } : {}), arguments: input } },
    mapping: { kind: 'http', method: 'POST', path: '/agent/v1', pathParams: {}, query: {},
-    body: { requestId: { argument: 'requestId' }, sessionId: { argument: 'sessionId' }, arguments: { argument: 'arguments' }, tool: { literal: descriptor.name }, actor: { literal: 'agent' } } } });
+    body: { requestId: { argument: 'requestId' }, ...(session ? { sessionId: { argument: 'sessionId' } } : {}), arguments: { argument: 'arguments' }, tool: { literal: descriptor.name }, actor: { literal: 'agent' } } } });
  }
  if (!tools.length) throw new Error('canvas_tools_rejected');
  return parsePublication({ version: 1, mode: 'http', endpoint, allowWrites: options.allowWrites, tools });
