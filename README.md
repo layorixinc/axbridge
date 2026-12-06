@@ -43,6 +43,8 @@ The task runs `--service`: an in-process supervisor that starts the host child w
 
 Re-running on an existing installation: `host --init` refuses an already initialized state (`State already initialized at …; remove it deliberately to start over`) and never generates or overwrites an existing `host.json`; `--protect-unlock` replaces the previous unlock material; `--install-service` replaces the task definition and, if the task is running, stops it first and starts it again so the new executable and arguments take effect (`wasRunning`/`restarted` are reported); `--uninstall-service` stops and removes the task but keeps state, vault and unlock files; `setup` reopens the existing profile store (profiles stay locked until unlocked). Observed: a second `--init` was refused, and reinstalling over a running task replaced both supervisor and host processes with the route back afterwards.
 
+Both `host` and `setup` print JSON-line diagnostics to stdout (control/route/request refusals with reasons, profile lifecycle with phase and host HTTP status, failed wizard calls); see docs/operate.md. No tokens, bodies or credentials are ever printed.
+
 ### Running in a terminal instead of the task
 
 ```powershell

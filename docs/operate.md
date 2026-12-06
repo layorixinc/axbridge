@@ -43,6 +43,23 @@ Status is visible per profile in the wizard (`ready · generation N`, `reconnect
 
 The task's supervisor restarts the host child after a crash with backoff and logs status to `<state>\service.log`. To run in a terminal instead, stop the task first; the two modes refuse to run at the same time.
 
+## Console diagnostics
+
+Both `axbridge.exe host` and `axbridge.exe setup` print one JSON object per line to standard output. Lines carry an `event`, a `role` and bounded fields (bridge, generation, HTTP status, reason or code, request id); they never contain tokens, request bodies or credentials. Useful events:
+
+| Where | Event | Meaning |
+|---|---|---|
+| host | `listening`, `stopping`, `stopped` | Process lifecycle |
+| host | `control_ok` / `control_rejected` | A connector control request (`/bindings/reserve`, `status`, `withdraw`) with `status` and `reason`, e.g. `bridge_unpublished`, `credential_expired`, `connector_replaced`, `invalid_control_body` |
+| host | `route_rejected` | A public `/b/<bridge>/mcp` request refused before reaching the connector, e.g. `bridge_unknown`, `connector_not_bound`, `binding_stale` |
+| host | `request_rejected` | Refused by the bridge proxy, e.g. `unauthorized`, `credential_revoked`, `origin_mismatch`, `too_many_concurrent` |
+| host | `binding_withdrawn`, `binding_invalidated`, `heartbeat_denied` | Native binding lifecycle |
+| setup | `setup_ready` | Wizard origin and launcher file |
+| setup | `profile_connecting` … `profile_ready`, `profile_reconnecting`, `profile_failed` | Connector lifecycle per profile; failures include `code`, `phase` and the host's `httpStatus` |
+| setup | `setup_request_failed` | A wizard API call that failed, with `path`, `status` and `code` |
+
+When a profile shows `failed · control_rejected`, pair the setup line (which phase, which host status) with the host's `control_rejected` line (why) to find the cause.
+
 ## Where things are
 
 | Item | Path (Windows) |

@@ -57,7 +57,8 @@ export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket
     ownerManagement = createOwnerManagement({ publicOrigin: config.publicOrigin, bridgeIds: () => hosts.bridges.list(policy.ownerPrincipal).map(bridge => bridge.id),
       hostedResource: embedded.hostedResource, publication, enrollment: enrollmentService, issue: policy.management });
     const gateway = await startHostGateway({ role: 'host', publicOrigin: config.publicOrigin, listen: { hostname: '127.0.0.1', port: 0 },
-      stateDirectory: state, limits: config.limits }, { bridges: hosts.bridges, bindings: native.bindings, credentials: authority, members: credentials.members }); resources.push(() => gateway.close());
+      stateDirectory: state, limits: config.limits }, { bridges: hosts.bridges, bindings: native.bindings, credentials: authority, members: credentials.members,
+      report: (event, fields) => status(event, { role: 'host', ...fields }) }); resources.push(() => gateway.close());
     listener.activate({ gateway: `http://127.0.0.1:${gateway.address.port}`, management: management.url, enrollment: enrollment.url, bindings: native.controlUrl });
     ready = true;
     signal.throwIfAborted();

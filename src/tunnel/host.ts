@@ -21,7 +21,8 @@ export interface NativeHostOptions {
   /** Explicit isolated-fixture exception only. Production issuer and published control URL require HTTPS. */
   allowLoopbackHttp?: boolean;
   signal: AbortSignal;
-  report?(event: 'binding_invalidated' | 'binding_withdrawn' | 'heartbeat_denied', fields: Record<string, string | number>): void;
+  /** Bounded operational diagnostics (event names and safe fields only; never tokens, bodies or credentials). */
+  report?(event: string, fields: Record<string, string | number>): void;
 }
 export async function startNativeHost(options: NativeHostOptions) {
   const issuer = new URL(options.issuer);
@@ -94,43 +95,52 @@ export async function startNativeHost(options: NativeHostOptions) {
     void processHandle.exited.then(() => { bindings.invalidateAll(); void close().catch(() => {}); });
     const reserveSchema = z.object({ bridgeId: z.string().min(1).max(63) }).strict();
     let pending = 0;
+    const control = (path: string, status: number, reason: string, fields: Record<string, string | number> = {}) => {
+      if (status < 400 && path !== '/bindings/reserve' && path !== '/bindings/withdraw') return;
+      options.report?.('control_' + (status < 400 ? 'ok' : 'rejected'), { path, status, reason, ...fields });
+    };
     api = Bun.serve({ hostname: '127.0.0.1', port: 0, maxRequestBodySize: 4096, idleTimeout: 5,
       async fetch(request) {
-        const url = new URL(request.url);
-        if (request.method !== 'POST' || request.headers.has('origin') || request.headers.has('cookie') || url.search || url.hostname !== '127.0.0.1') return new Response(null, { status: 403 });
-        if (closed || pending >= 16) return new Response(null, { status: 503 });
+        const url = new URL(request.url), path = url.pathname;
+        const deny = (status: number, reason: string, fields: Record<string, string | number> = {}, body?: Record<string, string>) => { control(path, status, reason, fields); return body ? Response.json(body, { status }) : new Response(null, { status }); };
+        if (request.method !== 'POST' || request.headers.has('origin') || request.headers.has('cookie') || url.search || url.hostname !== '127.0.0.1') return deny(403, 'not_a_control_request', { method: request.method });
+        if (closed || pending >= 16) return deny(503, closed ? 'closing' : 'busy');
         const authorization = request.headers.get('authorization');
-        if (!authorization?.startsWith('Bearer ') || authorization.length > 16391) return new Response(null, { status: 401 });
+        if (!authorization?.startsWith('Bearer ') || authorization.length > 16391) return deny(401, 'missing_bearer');
         pending++;
         try {
           const credential = await options.credentials.verify({ use: 'connector', token: authorization.slice(7) });
-          if (!credential || credential.use !== 'connector' || credential.revoked.aborted || credential.expiresAt <= Date.now()) return new Response(null, { status: 401 });
+          if (!credential || credential.use !== 'connector' || credential.revoked.aborted || credential.expiresAt <= Date.now()) return deny(401, !credential ? 'credential_unknown' : credential.revoked.aborted ? 'credential_revoked' : 'credential_expired');
           const body = await request.json();
-          if (url.pathname === '/bindings/reserve') {
+          if (path === '/bindings/reserve') {
             const { bridgeId } = reserveSchema.parse(body), registration = options.bridges.get(bridgeId);
-            if (!registration || registration.ownerId !== credential.principal.id || !credential.bridgeIds.includes(bridgeId) || !credential.capabilities.includes('connector:connect')
-              || registration.desiredState !== 'published') return new Response(null, { status: 403 });
+            if (!registration) return deny(403, 'bridge_unknown', { bridgeId });
+            if (registration.ownerId !== credential.principal.id || !credential.bridgeIds.includes(bridgeId) || !credential.capabilities.includes('connector:connect')) return deny(403, 'credential_not_for_bridge', { bridgeId });
+            if (registration.desiredState !== 'published') return deny(403, 'bridge_unpublished', { bridgeId });
             const assignment = await bindings.provision(registration, credential).catch(() => null);
-            if (!assignment) return Response.json({ code: 'binding_unavailable' }, { status: 503 });
+            if (!assignment) return deny(503, 'no_binding_slot', { bridgeId }, { code: 'binding_unavailable' });
             const ticket = bindings.ticket(assignment, credential.credentialId);
-            if (!ticket) return Response.json({ code: 'binding_lost' }, { status: 503 });
+            if (!ticket) return deny(503, 'binding_lost', { bridgeId }, { code: 'binding_lost' });
             const leaseDurationMs = Math.min(2_147_483_647, credential.expiresAt - Date.now());
-            if (leaseDurationMs <= 0 || credential.revoked.aborted) return new Response(null, { status: 401 });
+            if (leaseDurationMs <= 0 || credential.revoked.aborted) return deny(401, 'credential_expired', { bridgeId });
+            control(path, 200, 'reserved', { bridgeId, generation: assignment.generation, forwardPort: assignment.forwardPort, leaseDurationMs });
             return Response.json({ ...ticket, leaseDurationMs }, { headers: { 'cache-control': 'no-store' } });
           }
           const assignment = BindingAssignmentSchema.parse(body);
           const registration = options.bridges.get(assignment.bridgeId);
-          if (!registration || registration.ownerId !== credential.principal.id || !credential.bridgeIds.includes(assignment.bridgeId)
-            || !credential.capabilities.includes('connector:connect') || registration.connectorId !== assignment.connectorId || registration.desiredState !== 'published')
-            return new Response(null, { status: 403 });
-          if (!bindings.ticket(assignment, credential.credentialId)) return Response.json({ code: 'binding_lost' }, { status: 503 });
-          if (url.pathname === '/bindings/status') {
+          const scope = { bridgeId: assignment.bridgeId, generation: assignment.generation };
+          if (!registration) return deny(403, 'bridge_unknown', scope);
+          if (registration.ownerId !== credential.principal.id || !credential.bridgeIds.includes(assignment.bridgeId) || !credential.capabilities.includes('connector:connect')) return deny(403, 'credential_not_for_bridge', scope);
+          if (registration.connectorId !== assignment.connectorId) return deny(403, 'connector_replaced', scope);
+          if (registration.desiredState !== 'published') return deny(403, 'bridge_unpublished', scope);
+          if (!bindings.ticket(assignment, credential.credentialId)) return deny(503, 'binding_lost', scope, { code: 'binding_lost' });
+          if (path === '/bindings/status') {
             const ready = await bindings.confirm(assignment);
             return Response.json({ ready }, { headers: { 'cache-control': 'no-store' } });
           }
-          if (url.pathname === '/bindings/withdraw') { await bindings.withdraw(assignment); return new Response(null, { status: 204 }); }
-          return new Response(null, { status: 404 });
-        } catch { return new Response(null, { status: 409 }); }
+          if (path === '/bindings/withdraw') { await bindings.withdraw(assignment); control(path, 204, 'withdrawn', scope); return new Response(null, { status: 204 }); }
+          return deny(404, 'unknown_control_path');
+        } catch (error) { return deny(409, error instanceof SyntaxError ? 'invalid_json' : error instanceof Error && error.name === 'ZodError' ? 'invalid_control_body' : 'control_error'); }
         finally { pending--; }
       },
     });

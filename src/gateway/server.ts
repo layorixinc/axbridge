@@ -50,24 +50,25 @@ export function createGateway(
       for (const route of [...draining]) retire(route);
     },
     async handle(request, response) {
-      const reject = (status: number) => {
-        response.writeHead(status, { 'cache-control': 'no-store', connection: 'close' }).end();
-      };
-      if (closed) { reject(503); return; }
       const path = (request.url ?? '').split('?')[0];
       const match = /^\/b\/([^/]+)\/mcp(?:\/cancel)?$/.exec(path);
-      if (!match || !isBridgeId(match[1])) { reject(404); return; }
-      const id = match[1];
+      const id = match && isBridgeId(match[1]) ? match[1] : undefined;
+      const reject = (status: number, reason: string) => {
+        dependencies.report?.('route_rejected', { status, reason, ...(id ? { bridgeId: id } : {}), method: request.method ?? '' });
+        response.writeHead(status, { 'cache-control': 'no-store', connection: 'close' }).end();
+      };
+      if (closed) { reject(503, 'gateway_closed'); return; }
+      if (!id) { reject(404, 'not_a_bridge_path'); return; }
       try {
         const registration = dependencies.bridges.get(id);
         const lease = dependencies.bindings.get(id);
         if (!registration || registration.desiredState !== 'published') {
-          remove(id); reject(registration ? 410 : 404); return;
+          remove(id); reject(registration ? 410 : 404, registration ? 'bridge_unpublished' : 'bridge_unknown'); return;
         }
         if (!lease || lease.invalidated.aborted || lease.binding.bridgeId !== id
             || lease.binding.connectorId !== registration.connectorId
             || lease.binding.bridgeRevision !== registration.revision) {
-          remove(id); reject(503); return;
+          remove(id); reject(503, !lease ? 'connector_not_bound' : lease.invalidated.aborted ? 'binding_invalidated' : 'binding_stale'); return;
         }
         let route = routes.get(id);
         if (route && (route.lease.invalidated !== lease.invalidated
@@ -89,15 +90,16 @@ export function createGateway(
             upstreamAuthorization: lease.upstreamAuthorization,
             resourceMetadataUrl: publicOrigin + '/.well-known/oauth-protected-resource' + bridgePath(id),
             ...limits, authorize: createBridgeAuthorizer(dependencies, lease),
+            report: (event, fields) => dependencies.report?.(event, { bridgeId: id, generation: lease.binding.generation, ...fields }),
           });
           route = { lease, proxy, invalidated: () => remove(id) };
           routes.set(id, route);
           lease.invalidated.addEventListener('abort', route.invalidated, { once: true });
-          if (lease.invalidated.aborted) { remove(id); reject(503); return; }
+          if (lease.invalidated.aborted) { remove(id); reject(503, 'binding_invalidated'); return; }
         }
         await route.proxy.handle(request, response);
       } catch {
-        if (!response.headersSent && !response.destroyed) reject(503);
+        if (!response.headersSent && !response.destroyed) reject(503, 'proxy_error');
         else response.destroy();
       }
     },

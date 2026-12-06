@@ -44,7 +44,7 @@ function headers(type: string, scriptNonce?: string) {
   return { 'content-type': type, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff',
     'content-security-policy': `default-src 'none'; script-src ${scriptNonce ? "'nonce-" + scriptNonce + "'" : "'self'"}; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` };
 }
-export async function startSetupServer(options: { backend: SetupBackend; signal: AbortSignal }) {
+export async function startSetupServer(options: { backend: SetupBackend; signal: AbortSignal; report?(event: string, fields: Record<string, string | number>): void }) {
   const bootstrapSecret = randomBytes(32).toString('base64url'), bootstrapBytes = Buffer.from(bootstrapSecret);
   const browserCapability = randomBytes(32).toString('base64url'), bearerBytes = Buffer.from('Bearer ' + browserCapability);
   const lifetime = new AbortController(); let used = false, pending = 0, closed = false, origin = '';
@@ -104,9 +104,10 @@ export async function startSetupServer(options: { backend: SetupBackend; signal:
         default: return response({ code: 'not_found' }, 404);
       }
     } catch (error) {
-      if (error instanceof SetupError && /^[a-z0-9_]{1,80}$/.test(error.code)) return response({ code: error.code }, error.status);
-      if (error instanceof z.ZodError) return response({ code: 'invalid_request' }, 400);
-      return response({ code: 'setup_operation_failed' }, 503);
+      const code = error instanceof SetupError && /^[a-z0-9_]{1,80}$/.test(error.code) ? error.code : error instanceof z.ZodError ? 'invalid_request' : 'setup_operation_failed';
+      const status = error instanceof SetupError ? error.status : error instanceof z.ZodError ? 400 : 503;
+      options.report?.('setup_request_failed', { path: url.pathname, status, code, ...(code === 'setup_operation_failed' && error instanceof Error ? { error: error.name } : {}) });
+      return response({ code }, status);
     } finally { pending--; }
   } });
   origin = server.url.origin;

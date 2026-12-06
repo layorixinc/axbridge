@@ -24,6 +24,8 @@ export interface BridgeProxyOptions {
   maxConcurrent: number;
   maxBodyBytes: number;
   maxDurationMs: number;
+  /** Bounded diagnostics for refused requests (status, reason, request id); never headers, bodies or credentials. */
+  report?(event: string, fields: Record<string, string | number>): void;
 }
 
 export interface BridgeProxy {
@@ -37,7 +39,7 @@ interface Exchange {
   request?: ClientRequest;
   response?: IncomingMessage;
   stopped: boolean;
-  stop(status?: number): void;
+  stop(status?: number, reason?: string): void;
 }
 
 const forwardedHeaders: Record<string, true | undefined> = {
@@ -100,27 +102,29 @@ export function createBridgeProxy(options: BridgeProxyOptions): BridgeProxy {
       agent.destroy();
     },
     async handle(request, response) {
-      const reject = (status: number) => {
+      const reject = (status: number, reason?: string) => {
+        if (reason) options.report?.('request_rejected', { status, reason, ...(requestIdForReport ? { requestId: requestIdForReport } : {}) });
         response.writeHead(status, { 'cache-control': 'no-store', connection: 'close',
           ...(status === 401 && options.resourceMetadataUrl ? { 'www-authenticate': `Bearer resource_metadata="${options.resourceMetadataUrl}", scope="bridge:access"` } : {}) });
         response.end();
       };
+      let requestIdForReport: string | undefined;
       const raw = request.url ?? '';
       const isControl = raw === options.publicPath + '/cancel';
       if (request.headers.host !== origin.host || (!isControl && raw.split('?')[0] !== options.publicPath) || raw.includes('#')) {
-        reject(404); return;
+        reject(404, 'path_mismatch'); return;
       }
-      if (!published) { reject(410); return; }
-      if (!['GET', 'HEAD', 'POST', 'DELETE', 'OPTIONS'].includes(request.method ?? '')) { reject(405); return; }
-      if (isControl && request.method !== 'POST') { reject(405); return; }
-      if (request.headers.origin !== undefined && request.headers.origin !== origin.origin) { reject(403); return; }
+      if (!published) { reject(410, 'unpublished'); return; }
+      if (!['GET', 'HEAD', 'POST', 'DELETE', 'OPTIONS'].includes(request.method ?? '')) { reject(405, 'method'); return; }
+      if (isControl && request.method !== 'POST') { reject(405, 'method'); return; }
+      if (request.headers.origin !== undefined && request.headers.origin !== origin.origin) { reject(403, 'origin_mismatch'); return; }
       const length = request.headers['content-length'];
-      if (length !== undefined && (!/^\d+$/.test(length) || Number(length) > options.maxBodyBytes)) { reject(413); return; }
-      if (isControl ? controls >= 1 : exchanges.size - controls >= options.maxConcurrent) { reject(429); return; }
+      if (length !== undefined && (!/^\d+$/.test(length) || Number(length) > options.maxBodyBytes)) { reject(413, 'body_too_large'); return; }
+      if (isControl ? controls >= 1 : exchanges.size - controls >= options.maxConcurrent) { reject(429, 'too_many_concurrent'); return; }
       const suppliedId = request.headers['x-axbridge-request-id'];
       if ((suppliedId !== undefined && (typeof suppliedId !== 'string' || !/^[a-f0-9-]{36}$/i.test(suppliedId)))
-          || (isControl && suppliedId === undefined)) { reject(400); return; }
-      const requestId = suppliedId ?? crypto.randomUUID();
+          || (isControl && suppliedId === undefined)) { reject(400, 'invalid_request_id'); return; }
+      const requestId = suppliedId ?? crypto.randomUUID(); requestIdForReport = requestId;
 
       let expiryTimer: Timer | undefined;
       let grant: BridgeGrant | null = null;
@@ -141,12 +145,12 @@ export function createBridgeProxy(options: BridgeProxyOptions): BridgeProxy {
       };
       const exchange: Exchange = {
         stopped: false,
-        stop(status) {
+        stop(status, reason) {
           if (exchange.stopped) return;
           exchange.stopped = true;
           dispose();
           request.unpipe();
-          if (status && !response.headersSent && !response.destroyed) reject(status);
+          if (status && !response.headersSent && !response.destroyed) reject(status, reason);
           else if (!response.writableFinished) {
             // Close the HTTP stream without inventing an application success/error.
             // SDKs may still require their own bounded timeout after an incomplete result.
@@ -173,10 +177,10 @@ export function createBridgeProxy(options: BridgeProxyOptions): BridgeProxy {
       response.once('close', downstreamClosed);
       response.once('finish', completed);
       try { grant = await options.authorize(request); }
-      catch { exchange.stop(503); return; }
+      catch { exchange.stop(503, 'authorization_error'); return; }
       if (exchange.stopped) return;
       if (!grant || typeof grant.credentialId !== 'string' || !grant.credentialId || grant.revoked.aborted || !Number.isFinite(grant.expiresAt) || grant.expiresAt <= Date.now()) {
-        exchange.stop(401); return;
+        exchange.stop(401, !grant ? 'unauthorized' : grant.revoked.aborted ? 'credential_revoked' : 'credential_expired'); return;
       }
       grant.revoked.addEventListener('abort', revoked, { once: true });
       if (grant.revoked.aborted) { revoked(); return; }
@@ -184,12 +188,12 @@ export function createBridgeProxy(options: BridgeProxyOptions): BridgeProxy {
       const key = grant.credentialId + ':' + requestId;
       if (isControl) {
         const selected = correlated.get(key);
-        if (!selected) { exchange.stop(404); return; }
+        if (!selected) { exchange.stop(404, 'cancel_target_unknown'); return; }
         selected.stop(409);
         reject(202);
         return;
       }
-      if (correlated.has(key)) { exchange.stop(409); return; }
+      if (correlated.has(key)) { exchange.stop(409, 'duplicate_request_id'); return; }
       correlationKey = key;
       correlated.set(key, exchange);
       response.setHeader('x-axbridge-request-id', requestId);

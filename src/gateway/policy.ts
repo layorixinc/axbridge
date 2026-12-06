@@ -9,6 +9,8 @@ export interface GatewayDependencies {
   readonly credentials: CredentialVerifier;
   /** Owner-managed members admitted beside the owner; absent means owner-only. */
   readonly members?: BridgeMembership;
+  /** Bounded route diagnostics (bridge, status, reason); never request bodies, headers or tokens. */
+  readonly report?: (event: string, fields: Record<string, string | number>) => void;
 }
 
 /** Capture one route generation, but recheck authority after async credential verification. */

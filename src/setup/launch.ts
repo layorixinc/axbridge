@@ -27,13 +27,14 @@ export async function launchSetup(args: string[]) {
  const directory = resolve(command.directory ?? defaultSetupDirectory());
  try { await privateDirectory(directory, true); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; await privateDirectory(directory, false); }
  const controller = new AbortController(), dispose = shutdownInput(controller);
- const backend = await createSetupBackend({ directory, signal: controller.signal, allowLoopbackHttp: template?.development,
+ const report = (event: string, fields: Record<string, string | number>) => process.stdout.write(JSON.stringify({ event, role: 'setup', ...fields }) + '\n');
+ const backend = await createSetupBackend({ directory, signal: controller.signal, allowLoopbackHttp: template?.development, report,
   assets: stateDirectory => launchAssets({ role: 'connector', stateDirectory, ...(template?.asset ? { asset: template.asset } : {}) }) });
  let server: Awaited<ReturnType<typeof startSetupServer>> | undefined;
  const file = join(directory, 'open-setup-' + crypto.randomUUID() + '.html'); let timer: Timer | undefined;
  async function remove() { try { await unlink(file); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; } }
  try {
-  server = await startSetupServer({ backend: backend.backend, signal: controller.signal });
+  server = await startSetupServer({ backend: backend.backend, signal: controller.signal, report });
   await writePrivate(file, new TextEncoder().encode('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Open axbridge setup</title><body><form method="post" action="' + escape(server.origin) + '/bootstrap"><input type="hidden" name="secret" value="' + escape(server.bootstrapSecret) + '"><button>Open private setup</button></form><script>document.querySelector("form").submit()</script></body></html>'));
   timer = setTimeout(() => { void remove().catch(() => controller.abort()); }, 60000); timer.unref();
   process.stdout.write(JSON.stringify({ event: 'setup_ready', origin: server.origin, launcherFile: file }) + '\n');

@@ -14,9 +14,12 @@ import type { NativeAssets } from '../runtime/contracts';
 import { privateDirectory } from '../secrets/vault-files';
 type Running = { controller: AbortController; done: Promise<void> };
 export async function createSetupBackend(options: { directory: string; signal: AbortSignal;
- assets(directory: string): Promise<NativeAssets>; allowLoopbackHttp?: boolean; renewalLeadMs?: number }) {
+ assets(directory: string): Promise<NativeAssets>; allowLoopbackHttp?: boolean; renewalLeadMs?: number;
+ /** Bounded progress/failure diagnostics per profile (status, code, phase, HTTP status, generation); never secrets or payloads. */
+ report?(event: string, fields: Record<string, string | number>): void }) {
  const repository = await openSetupRepository({ directory: options.directory });
- const unlocked = new Map<string, ProfileHandle>(), states = new Map<string, Partial<SetupProfile>>(), running = new Map<string, Running>();
+ const unlocked = new Map<string, ProfileHandle>(), running = new Map<string, Running>();
+ const states = new class extends Map<string, Partial<SetupProfile>> { override set(id: string, value: Partial<SetupProfile>) { options.report?.('profile_' + (value.status ?? 'update'), { profileId: id, ...Object.fromEntries(Object.entries(value).filter(([k, v]) => k !== 'status' && (typeof v === 'string' || typeof v === 'number'))) as Record<string, string | number> }); return super.set(id, value); } }();
  const actions = new Map<string, Set<{ controller: AbortController; done: Promise<void> }>>();
  let tail: Promise<unknown> = Promise.resolve(), closed = false;
  function locked<T>(action: () => Promise<T>): Promise<T> {

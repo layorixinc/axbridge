@@ -33,6 +33,7 @@ async function fixture() {
   };
   const credentials = new Map<string, CredentialLease>([['Bearer owner', owner]]);
   let verification: ((presented: PresentedCredential) => Promise<CredentialLease | null>) | undefined;
+  const reports: Array<{ event: string; fields: Record<string, string | number> }> = [];
   const host = await startHostGateway({
     role: 'host', publicOrigin: 'https://gateway.test', listen: { hostname: '127.0.0.1', port: 0 },
     stateDirectory: '.', limits: { maxConcurrent: 4, maxBodyBytes: 4096, maxDurationMs: 5000 },
@@ -41,11 +42,12 @@ async function fixture() {
     bindings: { get: id => id === 'alpha' ? binding : null },
     credentials: { verify: async presented => verification ? verification(presented)
       : presented.use === 'agent' ? credentials.get(presented.authorization) ?? null : null },
+    report: (event, fields) => { reports.push({ event, fields }); },
   });
   cleanup.push(() => host.close());
   const url = `http://127.0.0.1:${host.address.port}/b/alpha/mcp`;
   return {
-    state, host, url, owner, credentials, credentialRevoked, bindingRevoked, streamCancelled,
+    state, host, url, owner, credentials, credentialRevoked, bindingRevoked, streamCancelled, reports,
     get registration() { return registration; }, set registration(value) { registration = value; },
     get binding() { return binding; }, set binding(value) { binding = value; },
     set verification(value: ((presented: PresentedCredential) => Promise<CredentialLease | null>) | undefined) { verification = value; },
@@ -102,6 +104,13 @@ test('unconfirmed, mismatched and stale native bindings cannot select a live loo
     expect(response.ok).toBe(false);
   }
   expect(f.state.contacts).toBe(0);
+  // Each refusal is reported with bridge, status and a reason, never the credential.
+  const rejected = f.reports.filter(r => r.event === 'route_rejected' || r.event === 'request_rejected');
+  expect(rejected.map(r => [r.event, r.fields.status, r.fields.reason])).toEqual([['route_rejected', 503, 'connector_not_bound'], ['route_rejected', 503, 'binding_stale'], ['route_rejected', 503, 'binding_stale'], ['request_rejected', 401, 'unauthorized'], ['route_rejected', 503, 'proxy_error']]);
+  expect(rejected.every(r => r.fields.bridgeId === 'alpha')).toBe(true);
+  expect(JSON.stringify(f.reports)).not.toContain('owner');
+  const unknown = await fetch(f.url.replace('/alpha/', '/zeta/'), { method: 'POST', headers }); expect(unknown.status).toBe(404);
+  expect(f.reports.at(-1)).toEqual({ event: 'route_rejected', fields: { status: 404, reason: 'bridge_unknown', bridgeId: 'zeta', method: 'POST' } });
 });
 
 test('generation replacement during credential verification cannot authorize the old route', async () => {
