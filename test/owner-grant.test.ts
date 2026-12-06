@@ -1,3 +1,4 @@
+import { memoryCatalog } from './helpers/bridge-catalog';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -16,7 +17,7 @@ async function fixture() {
   const jwks = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ keys: [jwk] }) }); cleanup.push(() => jwks.stop(true));
   const issuer = `http://127.0.0.1:${jwks.port}`, audience = 'https://owner.example/resource';
   const catalog = openCredentialStore(join(root, 'credentials.sqlite')); cleanup.push(() => catalog.close());
-  const authority = createCredentialAuthority({ store: catalog, allowLoopbackHttp: true, trust: [{ use: 'agent', issuer, audience,
+  const authority = createCredentialAuthority({ store: catalog, allowLoopbackHttp: true, ownerBridges: () => ['alpha'], trust: [{ use: 'agent', issuer, audience,
     jwksUrl: issuer + '/jwks', algorithms: ['RS256'] }] }); cleanup.push(() => authority.close());
   const sessions = new Set(['a', 'b']); let calls = 0, ttl = 60, restricted = false;
   let gate: ReturnType<typeof Promise.withResolvers<void>> | undefined;
@@ -36,7 +37,7 @@ async function fixture() {
   };
   const get = catalog.get;
   catalog.get = id => { const record = get(id); return restricted && record ? { ...record, bridgeIds: ['beta'] } : record; };
-  const policy = await createHostTokenPolicy(identity, authority, catalog, ['alpha']);
+  const policy = await createHostTokenPolicy(identity, authority, catalog, memoryCatalog('owner', ['alpha']));
   return { policy, catalog, authority, sessions, headers: new Headers({ cookie: 'a' }), other: new Headers({ cookie: 'b' }), calls: () => calls,
     ttl: (value: number) => { ttl = value; }, restrict: () => { restricted = true; },
     pause() { gate = Promise.withResolvers<void>(); requested = Promise.withResolvers<void>(); return { started: requested.promise, release: () => gate!.resolve() }; } };

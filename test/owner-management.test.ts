@@ -20,20 +20,20 @@ test('browser management enforces owner session, origin, durable CAS and secret-
   try {
     const port = await freePort(), origin = `http://127.0.0.1:${port}`, password = crypto.randomUUID(), email = 'owner@axbridge.invalid';
     const vault = await createVault({ directory: join(root, 'vault'), passphrase: crypto.randomUUID() }); cleanup.push(() => vault.close());
-    const hosts = openHostStore(join(root, 'host.sqlite')); cleanup.push(() => hosts.close());
+    const hosts = openHostStore(join(root, 'host.sqlite'), { forwardPorts: [17001, 17002, 17003, 17004, 17005, 17006], maxBridges: 8 }); cleanup.push(() => hosts.close());
     const catalog = openCredentialStore(join(root, 'credentials.sqlite')); cleanup.push(() => catalog.close());
     const identity = await openBetterAuthIdentity({ directory: join(root, 'identity'), issuer: origin + '/auth', secret: crypto.randomUUID(), owner: { email, password }, vault,
       ownerResource: 'https://owner.example/resource', connectorResource: 'https://connector.example/resource', initialize: true, allowLoopbackHttp: true, hostedResources: [], hostedClients: [] }); cleanup.push(() => identity.close());
-    const authority = createCredentialAuthority({ store: catalog, allowLoopbackHttp: true, trust: [
+    const authority = createCredentialAuthority({ store: catalog, allowLoopbackHttp: true, ownerBridges: ownerId => hosts.bridges.list(ownerId).map(b => b.id), trust: [
       { use: 'agent', issuer: identity.issuer, audience: 'https://owner.example/resource', jwksUrl: identity.issuer + '/jwks', algorithms: ['RS256'] },
       { use: 'connector', issuer: identity.issuer, audience: 'https://connector.example/resource', jwksUrl: identity.issuer + '/jwks', algorithms: ['RS256'] },
     ], jwksFetch: (url, init) => identity.handler(new Request(url, init)) }); cleanup.push(() => authority.close());
-    const policy = await createHostTokenPolicy(identity, authority, catalog, ['alpha']);
+    const policy = await createHostTokenPolicy(identity, authority, catalog, hosts.bridges);
     const bindings = createBindings({ bridges: hosts.bridges, ports: [await freePort()], nextGeneration: () => 1, nativeOnline: async () => false, probe: async () => false,
       portClosed: async () => true, withdrawalTimeoutMs: 50 }); cleanup.push(() => bindings.invalidateAll());
     const publication = createPublicationService({ bridges: hosts.bridges, operations: hosts.publications, bindings, credentials: authority }); cleanup.push(() => publication.close());
     const enrollment = createEnrollmentService({ catalog, enrollments: catalog.enrollments, authority, bridges: hosts.bridges, vault, issuer: identity.connectors });
-    const management = createOwnerManagement({ publicOrigin: origin, bridgeIds: ['alpha'], publication, enrollment, issue: policy.management });
+    const management = createOwnerManagement({ publicOrigin: origin, bridgeIds: () => hosts.bridges.list(policy.ownerPrincipal).map(b => b.id), hostedResource: origin + '/mcp', publication, enrollment, issue: policy.management });
     let ready = false;
     const server = startHostIdentityServer({ publicOrigin: origin, identity, policy, ready: () => ready, management: () => management }); cleanup.push(() => server.close());
     const listener = await startHostListener({ publicOrigin: origin, port, identity: server.url }); cleanup.push(() => listener.close());
@@ -62,7 +62,13 @@ test('browser management enforces owner session, origin, durable CAS and secret-
       const response = await fetch(origin + '/owner/operations/' + createdReceipt.operationId, { headers: { cookie } });
       expect(response.status).toBe(200); await response.body?.cancel();
     }
-    expect((await post('/owner/bridges', { ...command, requestId: crypto.randomUUID(), bridgeId: 'beta' })).status).toBe(403);
+    // Dynamic bridges: the owner may create any valid unused name; reserved names are refused, deleted names are retired for good.
+    expect((await post('/owner/bridges', { ...command, requestId: crypto.randomUUID(), bridgeId: 'beta' })).status).toBe(201);
+    expect((await post('/owner/bridges', { ...command, requestId: crypto.randomUUID(), bridgeId: 'auth' })).status).toBe(400);
+    expect((await post('/owner/bridges/beta/delete', { bridgeId: 'beta' })).status).toBe(400); // explicit confirmation required
+    const deleted = await post('/owner/bridges/beta/delete', { bridgeId: 'beta', confirm: true }); expect(deleted.status).toBe(200);
+    expect(hosts.bridges.get('beta')).toBeNull(); expect(hosts.bridges.isTombstoned('beta')).toBe(true);
+    expect((await post('/owner/bridges', { ...command, requestId: crypto.randomUUID(), bridgeId: 'beta' })).status).toBe(409);
     expect((await post('/owner/bridges/alpha/publication', { ...command, requestId: crypto.randomUUID(), bridgeId: 'beta', expectedRevision: 1, desiredState: 'published' })).status).toBe(400);
     const publish = { ...command, requestId: crypto.randomUUID(), expectedRevision: 1, desiredState: 'published' };
     expect((await post('/owner/bridges/alpha/publication', publish)).ok).toBe(true);

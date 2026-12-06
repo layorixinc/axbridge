@@ -1,3 +1,4 @@
+import { memoryCatalog } from './helpers/bridge-catalog';
 import { expect, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -55,11 +56,11 @@ test('an owner-created member completes the real hosted PKCE flow as its own pri
       hostedResources: [resource], hostedClients: [{ id: 'test', name: 'Reviewed test client', redirectUris: [callback], applicationType: 'native' }],
       admitSubject: (subject, res) => res === resource && catalog.members.isMember('alpha', credentialPrincipalId({ issuer, subject })) });
     const instance = identity;
-    authority = createCredentialAuthority({ store: catalog, allowLoopbackHttp: true,
+    authority = createCredentialAuthority({ store: catalog, allowLoopbackHttp: true, ownerBridges: () => ['alpha'],
       trust: [{ use: 'agent', issuer, audience: 'https://owner.example/resource', jwksUrl: issuer + '/jwks', algorithms: ['RS256'] },
         { use: 'agent', issuer, audience: resource, jwksUrl: issuer + '/jwks', algorithms: ['RS256'] }],
       jwksFetch: (url, request) => instance.handler(new Request(url, request)) });
-    const policy = await createHostTokenPolicy(identity, authority, catalog, ['alpha']);
+    const policy = await createHostTokenPolicy(identity, authority, catalog, memoryCatalog('owner', ['alpha']));
     backend = startHostIdentityServer({ publicOrigin: origin, identity, policy, ready: () => true });
     listener = await startHostListener({ publicOrigin: origin, port, identity: backend.url });
     const clientId = identity.hostedClients[0]!.clientId;
