@@ -179,6 +179,8 @@ export function startHostIdentityServer(options: {
       active++;
       try {
         const url = new URL(request.url), path = url.pathname === '/token' ? '/auth/oauth2/token' : url.pathname; // root fallback token endpoint (MCP spec) shares the canonical path
+        // Clients that skip resource metadata omit the resource indicator (observed: Claude custom connectors). The host has exactly one hosted resource, so default to it; an explicit resource is still validated as before.
+        if (request.method === 'GET' && path === '/auth/oauth2/authorize' && !url.searchParams.has('resource')) url.searchParams.set('resource', options.policy.resources[0]!);
         const canonical = new Request(options.publicOrigin + path + url.search, request);
         const queryPaths = ['/auth/oauth2/authorize', '/auth/login', '/auth/consent', '/authorize'];
         if (url.search && !queryPaths.includes(path)) return json({ code: 'query_credentials_not_supported' }, 400);
@@ -222,8 +224,7 @@ export function startHostIdentityServer(options: {
         // MCP-spec fallback endpoints at the origin root (used by clients that skip resource metadata): same issuer, same checks.
         if (request.method === 'GET' && path === '/authorize') {
           // A client that skipped resource metadata also omits the resource indicator; the host has exactly one hosted resource, so default to it (the token's audience).
-          const forwarded = new URLSearchParams(url.search); if (!forwarded.has('resource')) forwarded.set('resource', options.policy.resources[0]!);
-          return Response.redirect(options.identity.issuer + '/oauth2/authorize?' + forwarded, 302);
+          return Response.redirect(options.identity.issuer + '/oauth2/authorize' + url.search, 302);
         }
         if (path === '/register') return json({ code: 'dynamic_registration_unsupported' }, 404);
         if (path === '/owner/access-token' || /^\/owner\/hosted-clients\/(revoke|reset)$/.test(path)) {

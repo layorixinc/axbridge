@@ -133,6 +133,7 @@ test('root fallback metadata and endpoints complete code/PKCE/token without a re
     const hop = await fetch(origin + '/authorize?' + params, { redirect: 'manual' });
     expect(hop.status).toBe(302); const canonical = new URL(hop.headers.get('location')!, origin);
     expect(canonical.pathname).toBe('/auth/oauth2/authorize'); expect(canonical.searchParams.get('code_challenge')).toBe(params.get('code_challenge'));
+    expect(canonical.searchParams.has('resource')).toBe(false); // the default is applied at the canonical endpoint, where metadata-following clients arrive without it too
     const initial = await fetch(canonical, { redirect: 'manual' });
     expect([302, 303]).toContain(initial.status);
     let location = new URL(initial.headers.get('location')!, origin); expect(location.pathname).toBe('/auth/login');
