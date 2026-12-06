@@ -103,10 +103,11 @@ export async function createSetupBackend(options: { directory: string; signal: A
        report(event, fields) {
         const status = event === 'ready' ? 'ready' : event === 'renewing' ? 'renewing' : event === 'reconnecting' ? 'reconnecting' : event === 'connection_failed' ? 'failed' : 'connecting';
         states.set(input.id, { status, ...(typeof fields.generation === 'number' ? { generation: fields.generation } : {}),
-         ...(typeof fields.bridgeId === 'string' ? { bridgeId: fields.bridgeId } : {}), ...(typeof fields.code === 'string' ? { code: fields.code } : {}) });
+         ...(typeof fields.bridgeId === 'string' ? { bridgeId: fields.bridgeId } : {}), ...(typeof fields.code === 'string' ? { code: fields.code } : {}),
+         ...(typeof fields.phase === 'string' ? { phase: fields.phase } : {}), ...(typeof fields.httpStatus === 'number' ? { httpStatus: fields.httpStatus } : {}) });
        },
       });
-     } catch (e) { const reason = connectorFailure(e, 'native'); states.set(input.id, { status: 'failed', code: reason.code }); }
+     } catch (e) { const reason = connectorFailure(e, 'native'); states.set(input.id, { status: 'failed', code: reason.code, phase: reason.phase, ...(reason.httpStatus === undefined ? {} : { httpStatus: reason.httpStatus }) }); }
      finally { await publication!.close(); await store.close(); running.delete(input.id); }
     })();
     running.set(input.id, { controller, done }); void done.catch(() => states.set(input.id, { status: 'failed', code: 'cleanup_failed' }));

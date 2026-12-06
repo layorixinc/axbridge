@@ -13,6 +13,9 @@ export interface SetupProfile {
   publication?: Publication;
   status: 'locked' | 'stopped' | 'connecting' | 'registered' | 'ready' | 'reconnecting' | 'renewing' | 'failed';
   code?: string;
+  /** Bounded diagnostics from the connector: which control phase failed and the host's HTTP status; never payloads or secrets. */
+  phase?: string;
+  httpStatus?: number;
   bridgeId?: string;
   generation?: number;
 }
