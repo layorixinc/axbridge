@@ -150,6 +150,22 @@ export async function createHostTokenPolicy(identity: OwnerPolicyIdentity, autho
     },
     ownerPrincipal,
     hasBridge: reviewedBridge,
+    bridgeIds: () => bridges.list(ownerPrincipal).map(bridge => bridge.id),
+    /** Owner-only API keys: bearer credentials for hosted clients and scripts that cannot run OAuth. The secret is returned once. */
+    async issueApiKey(headers: Headers, input: { name: string; bridgeIds: readonly string[]; ttlDays: number }) {
+      if (!await identity.isOwnerSession(headers)) return null;
+      if (!input.bridgeIds.every(id => id === '*' || reviewedBridge(id))) throw new IdentityGrantError('owner_grant_policy_changed');
+      return catalog.apiKeys.issue({ name: input.name, owner, bridgeIds: [...input.bridgeIds], ttlMs: input.ttlDays * 86_400_000 });
+    },
+    async apiKeys(headers: Headers) {
+      if (!await identity.isOwnerSession(headers)) return null;
+      return catalog.apiKeys.list(ownerPrincipal);
+    },
+    async revokeApiKey(headers: Headers, keyId: string) {
+      if (!await identity.isOwnerSession(headers)) return null;
+      catalog.apiKeys.revoke(ownerPrincipal, keyId); authority.recheck();
+      return { revoked: true };
+    },
     async clients(headers: Headers) {
       if (!await identity.isOwnerSession(headers)) return null;
       return identity.hostedClients.map(client => ({ ...client, revoked: catalog.hosted.isRevoked(client.clientId) }));
@@ -211,7 +227,7 @@ export function startHostIdentityServer(options: {
         }
         if (request.method === 'GET' && path === '/auth/access') {
           const clients = await options.policy.clients(request.headers);
-          return clients ? authHtml(accessPage(clients, options.policy.resources)) : Response.redirect(options.publicOrigin + '/auth/login', 303);
+          return clients ? authHtml(accessPage(clients, options.policy.resources, (await options.policy.apiKeys(request.headers)) ?? [], options.policy.bridgeIds())) : Response.redirect(options.publicOrigin + '/auth/login', 303);
         }
         if (request.method === 'GET' && path.startsWith('/.well-known/oauth-protected-resource/')) {
           // Any existing bridge path advertises the host's single hosted resource; unknown or deleted names stay 404.
@@ -241,6 +257,26 @@ export function startHostIdentityServer(options: {
           if (!body.success || !options.identity.hostedClients.some(client => client.profileId === body.data.profileId)) return json({ code: 'invalid_owner_request' }, 400);
           const result = await options.policy.revoke(request.headers, body.data.profileId, path.endsWith('/reset'));
           return result ? json(result) : json({ code: 'owner_session_required' }, 401);
+        }
+        if (path === '/owner/api-keys' || path === '/owner/api-keys/revoke') {
+          if (!options.ready()) return json({ code: 'host_starting' }, 503);
+          if (request.method === 'GET' && path === '/owner/api-keys') {
+            const keys = await options.policy.apiKeys(request.headers);
+            return keys ? json({ version: 1, keys }) : json({ code: 'owner_session_required' }, 401);
+          }
+          if (request.method !== 'POST' || request.headers.get('origin') !== options.publicOrigin) return json({ code: 'owner_origin_forbidden' }, 403);
+          if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) return json({ code: 'json_required' }, 415);
+          const raw = await request.json();
+          if (path === '/owner/api-keys') {
+            const body = z.object({ name: z.string().trim().min(1).max(64), bridgeIds: z.array(z.string().refine(value => value === '*' || isBridgeId(value))).min(1).max(128), ttlDays: z.number().int().min(1).max(365).default(90) }).strict().safeParse(raw);
+            if (!body.success) return json({ code: 'invalid_owner_request' }, 400);
+            const result = await options.policy.issueApiKey(request.headers, body.data);
+            return result ? json({ version: 1, ...result }) : json({ code: 'owner_session_required' }, 401);
+          }
+          const body = z.object({ keyId: z.string().regex(/^[A-Za-z0-9_-]{16,32}$/) }).strict().safeParse(raw);
+          if (!body.success) return json({ code: 'invalid_owner_request' }, 400);
+          try { const result = await options.policy.revokeApiKey(request.headers, body.data.keyId); return result ? json(result) : json({ code: 'owner_session_required' }, 401); }
+          catch { return json({ code: 'invalid_owner_request' }, 400); }
         }
         if (path === '/owner/members' || path === '/owner/members/revoke') {
           if (!options.ready()) return json({ code: 'host_starting' }, 503);

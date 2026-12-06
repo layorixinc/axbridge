@@ -40,6 +40,12 @@ The owner can create **members** on `/owner` (email + initial password), each bo
 
 On `/auth/access`, **Revoke Claude access** / **Revoke OpenAI hosted MCP access** invalidate that client's tokens; the agent gets an authentication error on its next call and must re-authorize. **Unpublish** on `/owner` stops all access to a bridge and ends in-flight calls.
 
+## API keys
+
+For clients that cannot run OAuth — ChatGPT custom MCP with the **API key** login method, MCP Inspector, scripts — the owner creates an **API key** on `/auth/access` (name, bridge scope: one bridge or all of yours, expiry 1–365 days, default 90). The key is shown once as `axk_<id>.<secret>`; send it as `Authorization: Bearer axk_…` to the bridge URL. Keys carry `bridge:access` only (no management, no connector enrollment), are stored hashed, and **Revoke** on the same page ends active requests immediately. Members cannot create keys.
+
+In Claude's connector dialog choose **로그인 방식: API 키**, paste the key, keep **Authorization: Bearer**. In ChatGPT's custom MCP form choose the API-key option and paste it.
+
 ## Headless use
 
 `POST /owner/access-token` (owner session, same origin) issues a short-lived bearer token for scripts and MCP Inspector-style tools. It is separate from the hosted clients' grants and is not written anywhere by axbridge.

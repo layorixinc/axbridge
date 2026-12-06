@@ -26,10 +26,10 @@ export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket
     const state = await stateDirectory(config, initialize);
     const vault = await (initialize ? createVault : openVault)({ directory: join(state, 'vault'), passphrase: secrets.passphrase }); resources.push(() => vault.close());
     const hosts = openHostStore(join(state, 'host.sqlite'), { forwardPorts: config.forwardPorts, maxBridges: config.maxBridges }); resources.push(() => hosts.close());
-    const credentials = openCredentialStore(join(state, 'credentials.sqlite')); resources.push(() => credentials.close());
+    const credentials = openCredentialStore(join(state, 'credentials.sqlite'), { keyIssuer: config.publicOrigin + '/keys' }); resources.push(() => credentials.close());
     const assets = await launchAssets(config);
     const embedded = await openHostIdentity(config, state, vault, initialize, secrets.ownerPassword, credentials.members); resources.push(() => embedded.identity.close());
-    const authority = createCredentialAuthority({ store: credentials, trust: embedded.trust, jwksFetch: embedded.jwksFetch,
+    const authority = createCredentialAuthority({ store: credentials, trust: embedded.trust, jwksFetch: embedded.jwksFetch, keyIssuer: config.publicOrigin + '/keys',
       allowLoopbackHttp: config.development, ownerBridges: principalId => hosts.bridges.list(principalId).map(bridge => bridge.id) }); resources.push(() => authority.close());
     const policy = await createHostTokenPolicy(embedded.identity, authority, credentials, hosts.bridges);
     // Legacy seed: names from the configuration become owned records once; bridges are managed in the console afterwards.

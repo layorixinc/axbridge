@@ -19,6 +19,8 @@ export interface CredentialAuthorityOptions {
   readonly jwksFetch?: (url: string, request: RequestInit) => Promise<Response>;
   /** Resolves '*'-scoped agent credentials to the principal's live bridge set on every verification (bridge catalog, never a cache). */
   readonly ownerBridges?: (principalId: string) => readonly string[];
+  /** Host-minted API keys (`axk_<id>.<secret>`) are authenticated by the store before any JWT path; absent means keys are not accepted. */
+  readonly keyIssuer?: string;
 }
 export interface CredentialAuthority extends CredentialVerifier {
   /** Issuer evidence only; callers must still enforce a durable reviewed registration. */
@@ -133,20 +135,28 @@ export function createCredentialAuthority(options: CredentialAuthorityOptions): 
         if (typeof presented.authorization !== 'string') return null;
         const match = /^Bearer ([^\s]+)$/i.exec(presented.authorization); if (!match) return null; token = match[1]!;
       } else token = presented.token;
-      const claims = await inspectIssuerToken(presented.use, token);
-      if (!claims || closed) return null;
+      let record: CredentialRecord | null, audience: string, tokenExp: number, scopes: Set<string>;
+      const key = /^axk_([A-Za-z0-9_-]{16,32})\.([A-Za-z0-9_-]{16,256})$/.exec(token);
+      if (key) {
+        if (presented.use !== 'agent' || !options.keyIssuer || !('apiKeys' in options.store)) return null;
+        try { record = (options.store as { apiKeys: { authenticate(id: string, secret: string): CredentialRecord | null } }).apiKeys.authenticate(key[1]!, key[2]!); }
+        catch (error) { invalidateAll(); throw error; }
+        if (!record || record.issuer !== options.keyIssuer) return null;
+        audience = record.audience; tokenExp = Math.ceil(record.expiresAt / 1000); scopes = new Set(record.capabilities);
+      } else {
+        const claims = await inspectIssuerToken(presented.use, token);
+        if (!claims || closed) return null;
         // This read deliberately happens after every asynchronous signature/key operation.
-        let record: CredentialRecord | null;
         try { record = options.store.lookup(claims.iss, claims.sub, claims.jti); }
         catch (error) { invalidateAll(); throw error; }
         if (!record) return null;
+        audience = claims.aud; tokenExp = claims.exp; scopes = new Set(claims.scope.split(/\s+/));
+      }
         if (record.revokedAt !== null) { invalidate(record.credentialId); return null; }
         if (record.use !== presented.use) return null;
-        const audience = claims.aud;
         if (record.audience !== audience) return null;
-        const expiresAt = Math.min(record.expiresAt, claims.exp * 1000), now = Date.now();
+        const expiresAt = Math.min(record.expiresAt, tokenExp * 1000), now = Date.now();
         if (!Number.isSafeInteger(expiresAt) || expiresAt <= now) return null;
-        const scopes = new Set(claims.scope.split(/\s+/));
         const capabilities = record.capabilities.filter(capability => scopes.has(capability));
         if (!capabilities.length) return null;
         let group = groups.get(record.credentialId), controller = group?.get(expiresAt);
