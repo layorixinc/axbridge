@@ -24,7 +24,10 @@ const equal = (a: BindingAssignment, b: BindingAssignment) => a.bridgeId === b.b
   && a.bridgeRevision === b.bridgeRevision && a.generation === b.generation && a.forwardPort === b.forwardPort;
 
 export function createBindings(options: {
-  bridges: BridgeCatalog; ports: readonly number[]; nextGeneration(): number;
+  bridges: BridgeCatalog; nextGeneration(): number;
+  /** Legacy global list (tests); when portsFor is given it is consulted per bridge and the global list is ignored. */
+  ports?: readonly number[];
+  portsFor?(bridgeId: string): readonly number[];
   nativeOnline(assignment: BindingAssignment): Promise<boolean>;
   portClosed(port: number): Promise<boolean>;
   probe(ticket: BindingTicket): Promise<boolean>;
@@ -34,8 +37,9 @@ export function createBindings(options: {
   /** Bounded operational diagnostics: generation and reason only, no secrets. */
   report?(event: 'binding_invalidated' | 'binding_withdrawn', fields: { bridgeId: string; generation: number; reason: string }): void;
 }): BindingLifecycle {
-  if (!options.ports.length || options.ports.length > 1024 || new Set(options.ports).size !== options.ports.length
-      || options.ports.some(p => !Number.isInteger(p) || p < 1024 || p > 65535)
+  const pool = options.ports ?? [];
+  if ((!options.portsFor && !pool.length) || pool.length > 1024 || new Set(pool).size !== pool.length
+      || pool.some(p => !Number.isInteger(p) || p < 1024 || p > 65535)
       || !Number.isSafeInteger(options.withdrawalTimeoutMs) || options.withdrawalTimeoutMs < 1
       || (options.retireGraceMs !== undefined && (!Number.isSafeInteger(options.retireGraceMs) || options.retireGraceMs < 0 || options.retireGraceMs > 300_000))) throw new TypeError('Invalid binding limits');
   /** active: routed lease per bridge. successors: one pending replacement per bridge. retiring: promoted-away predecessors still serving. */
@@ -89,7 +93,8 @@ export function createBindings(options: {
         const b = options.bridges.get(registration.id);
         if (!b || b.revision !== registration.revision || b.ownerId !== registration.ownerId || b.connectorId !== registration.connectorId) throw new Error('Stale registration');
         let port: number | undefined;
-        for (const p of options.ports) if (!busy.has(p) && await options.portClosed(p)) { port = p; break; }
+        const candidates = options.portsFor ? options.portsFor(b.id) : options.ports ?? [];
+        for (const p of candidates) if (!busy.has(p) && await options.portClosed(p)) { port = p; break; }
         if (port === undefined) throw new Error('No available binding ports');
         const generation = options.nextGeneration();
         if (!Number.isSafeInteger(generation) || generation < 1) throw new Error('Invalid generation');

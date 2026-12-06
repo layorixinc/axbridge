@@ -47,7 +47,15 @@ export function createPublicationRepository(options: {
     let saved: BridgeSaveResult;
     if (input.kind === 'create') {
       if (current) throw new PublicationError(409, 'bridge_exists');
-      saved = options.save({ id: command.bridgeId, ownerId, connectorId: crypto.randomUUID(), desiredState: 'unpublished' }, null);
+      try { saved = options.save({ id: command.bridgeId, ownerId, connectorId: crypto.randomUUID(), desiredState: 'unpublished' }, null); }
+      catch (error) {
+        const message = error instanceof Error ? error.message : '';
+        if (/reserved/.test(message)) throw new PublicationError(400, 'bridge_name_reserved');
+        if (/deleted/.test(message)) throw new PublicationError(409, 'bridge_name_retired');
+        if (/limit/.test(message)) throw new PublicationError(409, 'bridge_limit_reached');
+        if (/forward_ports_exhausted/.test(message)) throw new PublicationError(409, 'forward_ports_exhausted');
+        throw error;
+      }
     } else {
       const publication = PublicationCommandSchema.parse(command);
       if (!current) throw new PublicationError(404, 'bridge_not_found');

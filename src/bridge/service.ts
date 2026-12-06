@@ -6,7 +6,7 @@ import { isBridgeId } from './model';
 import { PublicationError, type PublicationMutation, type PublicationRepository } from './publications';
 
 export function createPublicationService(options: {
-  bridges: BridgeCatalog; operations: PublicationRepository; bindings: BindingController; credentials: CredentialVerifier;
+  bridges: BridgeCatalog & { remove(id: string): Promise<void> }; operations: PublicationRepository; bindings: BindingController; credentials: CredentialVerifier;
   maxPending?: number;
 }) {
   const maximum = options.maxPending ?? 8;
@@ -21,14 +21,15 @@ export function createPublicationService(options: {
         || !lease.capabilities.includes('bridge:manage')) throw new PublicationError(403, 'bridge_management_forbidden');
     return lease;
   }
-  function scope(lease: CredentialLease, id: string) {
-    if (!isBridgeId(id) || !lease.bridgeIds.includes(id)) throw new PublicationError(403, 'bridge_management_forbidden');
+  function scope(lease: CredentialLease, id: string, creating = false) {
+    if (!isBridgeId(id)) throw new PublicationError(403, 'bridge_management_forbidden');
     const current = options.bridges.get(id);
-    if (current && current.ownerId !== lease.principal.id) throw new PublicationError(403, 'bridge_management_forbidden');
+    // Existing bridges must be in the lease's live scope and owned by the principal; a new name only needs an owner-level manage lease.
+    if (current ? (!lease.bridgeIds.includes(id) || current.ownerId !== lease.principal.id) : !creating) throw new PublicationError(403, 'bridge_management_forbidden');
     return current;
   }
   async function mutate(authorization: string, mutation: PublicationMutation): Promise<OperationReceipt> {
-    const lease = await actor(authorization); scope(lease, mutation.command.bridgeId);
+    const lease = await actor(authorization); scope(lease, mutation.command.bridgeId, mutation.kind === 'create');
     if (pending.size >= maximum) throw new PublicationError(429, 'publication_busy');
     const accepted = options.operations.accept(lease.principal.id, mutation);
     if (!accepted.fresh || mutation.kind === 'create') return accepted.receipt;
@@ -54,6 +55,17 @@ export function createPublicationService(options: {
       const parsed = PublicationCommandSchema.safeParse(input);
       if (!parsed.success) throw new PublicationError(400, 'invalid_publication_command');
       return mutate(authorization, { kind: 'publication', command: parsed.data });
+    },
+    /** Deletion is terminal: active access is invalidated and withdrawn, the record removed and the name tombstoned. */
+    async deleteBridge(authorization: string, id: string): Promise<{ deleted: true; bridgeId: string }> {
+      const lease = await actor(authorization), current = scope(lease, id);
+      if (!current) throw new PublicationError(404, 'bridge_not_found');
+      if (pending.size >= maximum) throw new PublicationError(429, 'publication_busy');
+      const assignment = options.bindings.invalidate(id);
+      try { if (assignment) await options.bindings.withdraw(assignment); }
+      catch { throw new PublicationError(503, 'native_cleanup_failed'); }
+      await options.bridges.remove(id);
+      return { deleted: true, bridgeId: id };
     },
     async getBridge(authorization: string, id: string): Promise<BridgeView> {
       const lease = await actor(authorization), current = scope(lease, id);

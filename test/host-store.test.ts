@@ -17,7 +17,7 @@ async function location() {
   directories.push(directory);
   return join(directory, 'host.sqlite');
 }
-function open(file: string) { const store = openHostStore(file); stores.push(store); return store; }
+function open(file: string) { const store = openHostStore(file, { forwardPorts: [17001, 17002, 17003, 17004, 17005, 17006], maxBridges: 8 }); stores.push(store); return store; }
 const definition: BridgeDefinition = { id: 'alpha', ownerId: 'owner', connectorId: 'connector', desiredState: 'published' };
 
 test('create-only revision starts at 1 and duplicate creation cannot replace ownership', async () => {

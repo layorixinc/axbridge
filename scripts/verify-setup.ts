@@ -20,7 +20,7 @@ const lines = createInterface({ input: process.stdin, crlfDelay: Infinity }); co
 const first = await iterator.next(); if (first.done) throw new Error('Private stdin required');
 const secrets = z.object({ passphrase: z.string(), ownerPassword: z.string(), profilePassphrase: z.string() }).parse(JSON.parse(first.value));
 const root = await mkdtemp(join(tmpdir(), 'axbridge-guided-proof-')), controller = new AbortController();
-const port = await freePort(), controlPort = await freePort(), forwards = [await freePort(), await freePort(), await freePort(), await freePort()];
+const port = await freePort(), controlPort = await freePort(), forwards: number[] = []; while (forwards.length < 9) { const p = await freePort(); if (![port, controlPort, ...forwards].includes(p)) forwards.push(p); }
 const origin = `http://127.0.0.1:${port}`;
 let writes = 0, httpWrites = 0, calls = 0;
 const handler = createMcpHandler(() => { const server = new McpServer({ name: 'setup-proof', version: '1' });
@@ -45,7 +45,7 @@ try {
  for (const name of ['frps.exe', 'frpc.exe', 'LICENSE']) await writePrivate(join(assets, name), await readFile(join(resolve(values['frp-dir']), name)));
  const asset = async (name: 'frpc' | 'frps') => ({ path: join(assets, name + '.exe'), noticesPath: join(assets, 'LICENSE'), sha256: new Bun.CryptoHasher('sha256').update(await readFile(join(assets, name + '.exe'))).digest('hex') });
  const config: HostLaunchConfig = { role: 'host', stateDirectory: join(root, 'host'), development: true, publicOrigin: origin, listenPort: port, controlPort,
-  forwardPorts: forwards, ownerBridgeIds: ['alpha','beta'], identity: { ownerEmail: 'guided-proof@axbridge.invalid', connectorTtlSeconds: 120, agentTtlSeconds: 120 },
+  forwardPorts: forwards, ownerBridgeIds: ['alpha','beta'], maxBridges: 32, identity: { ownerEmail: 'guided-proof@axbridge.invalid', connectorTtlSeconds: 120, agentTtlSeconds: 120 },
   limits: { maxConcurrent: 8, maxBodyBytes: 65536, maxDurationMs: 120000 }, asset: await asset('frps') };
  await launchHost(config, { passphrase: secrets.passphrase, confirmPassphrase: secrets.passphrase, ownerPassword: secrets.ownerPassword }, true, controller.signal);
  host = launchHost(config, { passphrase: secrets.passphrase }, false, controller.signal); void host.catch(() => controller.abort());

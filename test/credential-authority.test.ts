@@ -71,7 +71,8 @@ test('catalog persists immutable identity/policy, rejects reuse and preserves re
 test('catalog refuses invalid purpose/scopes and unrelated, future or corrupt databases', async () => {
   const f = await fixture();
   expect(() => f.store.register(f.definition({ use: 'connector' }))).toThrow();
-  expect(() => f.store.register(f.definition({ bridgeIds: ['*'] }))).toThrow();
+  expect(() => f.store.register(f.definition({ bridgeIds: ['*', 'alpha'] }))).toThrow(); // the marker stands alone
+  expect(() => f.store.register(f.definition({ use: 'connector', capabilities: ['connector:connect'], bridgeIds: ['*'] }))).toThrow(); // connectors are always bridge-specific
   expect(() => f.store.register(f.definition({ capabilities: ['bridge:access', 'bridge:access'] }))).toThrow();
   expect(() => openCredentialStore(':memory:')).toThrow();
   const unrelated = join(f.root, 'unrelated.sqlite'), db = new Database(unrelated);
@@ -193,4 +194,20 @@ test('durable hosted revocation synchronously invalidates active access before a
   f.store.hosted.revoke('reviewed-public-client'); f.authority.recheck();
   expect(lease!.revoked.aborted).toBe(true);
   expect(await f.verify(await f.mint({ scope: 'bridge:access' }))).toBeNull();
+});
+
+test('an owner-scoped agent credential (*) resolves to the owner\'s live bridges at verification, never a stale list', async () => {
+  const f = await fixture();
+  f.store.register(f.definition({ bridgeIds: ['*'] }));
+  const owned: string[] = ['alpha'];
+  const authority = createCredentialAuthority({ store: f.store, trust: f.trust, allowLoopbackHttp: true,
+    ownerBridges: ownerId => ownerId === credentialPrincipalId(f.owner) ? [...owned] : [] });
+  cleanup.push(() => authority.close());
+  const first = await authority.verify({ use: 'agent', authorization: `Bearer ${await f.mint()}` });
+  expect(first?.bridgeIds).toEqual(['alpha']);
+  owned.push('beta');
+  const second = await authority.verify({ use: 'agent', authorization: `Bearer ${await f.mint()}` });
+  expect(second?.bridgeIds).toEqual(['alpha', 'beta']);
+  // Without a resolver an owner-scoped credential grants nothing.
+  expect((await f.verify(await f.mint()))?.bridgeIds).toEqual([]);
 });

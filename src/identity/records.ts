@@ -17,11 +17,14 @@ const capability = z.enum(['bridge:access', 'bridge:manage', 'connector:connect'
 const definitionShape = {
   credentialId: identifier, issuer, subject, tokenId: identifier, owner: ownerSchema,
   use: z.enum(['agent', 'connector']), audience: z.string().min(1).max(2048),
-  capabilities: z.array(capability).min(1).max(3), bridgeIds: z.array(z.string().refine(isBridgeId)).min(1).max(128),
+  capabilities: z.array(capability).min(1).max(3),
+  /** Explicit bridge IDs, or the single marker '*' meaning "every bridge the owner principal currently owns" (resolved at verification). */
+  bridgeIds: z.array(z.string().refine(value => value === '*' || isBridgeId(value))).min(1).max(128),
   expiresAt: z.number().int().positive(),
 };
 function validPolicy(value: { use: 'agent' | 'connector'; capabilities: string[]; bridgeIds: string[] }) {
   return new Set(value.capabilities).size === value.capabilities.length && new Set(value.bridgeIds).size === value.bridgeIds.length
+    && (!value.bridgeIds.includes('*') || (value.bridgeIds.length === 1 && value.use === 'agent'))
     && value.capabilities.every(capability => value.use === 'connector' ? capability === 'connector:connect' : capability !== 'connector:connect');
 }
 export const CredentialDefinitionSchema = z.object(definitionShape).strict().refine(validPolicy, 'Invalid credential purpose/scope');

@@ -17,6 +17,8 @@ export interface CredentialAuthorityOptions {
   readonly maxPendingVerifications?: number;
   /** Trusted composition only; destinations remain pinned and responses retain every JWKS bound. */
   readonly jwksFetch?: (url: string, request: RequestInit) => Promise<Response>;
+  /** Resolves '*'-scoped agent credentials to the principal's live bridge set on every verification (bridge catalog, never a cache). */
+  readonly ownerBridges?: (principalId: string) => readonly string[];
 }
 export interface CredentialAuthority extends CredentialVerifier {
   /** Issuer evidence only; callers must still enforce a durable reviewed registration. */
@@ -154,8 +156,9 @@ export function createCredentialAuthority(options: CredentialAuthorityOptions): 
           if (!group) { group = new Map(); groups.set(record.credentialId, group); }
           group.set(expiresAt, controller); leaseCount++;
         }
+        const bridgeIds = record.bridgeIds.includes('*') ? (options.ownerBridges?.(credentialPrincipalId(record.owner)) ?? []) : [...record.bridgeIds];
         return { credentialId: record.credentialId, principal: { id: credentialPrincipalId(record.owner) }, use: record.use,
-          capabilities, bridgeIds: [...record.bridgeIds], expiresAt, revoked: controller.signal };
+          capabilities, bridgeIds, expiresAt, revoked: controller.signal };
     },
     revoke(credentialId) {
       if (closed) throw new Error('Credential authority is closed');

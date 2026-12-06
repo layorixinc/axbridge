@@ -12,10 +12,18 @@ export interface BridgeCatalog {
 
 export interface BridgeRepository extends BridgeCatalog {
   /** Atomically compare revision and assign revision + 1 (create starts at 1).
-   * null means create-only. Matching-revision owner/connector changes reject with TypeError.
+   * null means create-only: the name must be unused, unreserved and not tombstoned, the owner's bridge count below the limit,
+   * and three forward ports are reserved from the pool in the same transaction. Matching-revision owner/connector changes reject with TypeError.
    * A revision conflict changes nothing and returns the current record; database failures reject.
    */
   save(definition: BridgeDefinition, expectedRevision: number | null): Promise<BridgeSaveResult>;
+  /** Bridges owned by a principal, in creation order. */
+  list(ownerId: string): BridgeRegistration[];
+  /** Reserved forward ports of a bridge (empty when unknown or deleted). */
+  ports(id: string): number[];
+  /** Deletes the bridge, releases its ports and tombstones the name permanently. */
+  remove(id: string): Promise<void>;
+  isTombstoned(id: string): boolean;
 }
 
 export interface BindingLease {

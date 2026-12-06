@@ -31,7 +31,7 @@ export function createEnrollmentRepository(db: Database, catalog: CredentialCata
   function creator(op: EnrollmentOperation, now: number) {
     const record = catalog.get(op.creatorCredentialId);
     if (!record || record.use !== 'agent' || record.revokedAt !== null || record.expiresAt <= now || op.creatorExpiresAt <= now
-      || !record.capabilities.includes('bridge:manage') || !record.bridgeIds.includes(op.bridgeId)
+      || !record.capabilities.includes('bridge:manage') || !(record.bridgeIds.includes('*') || record.bridgeIds.includes(op.bridgeId))
       || credentialPrincipalId(record.owner) !== credentialPrincipalId(op.owner)) throw new EnrollmentError(403, 'creator_no_longer_authorized', op.operationId);
   }
   function definition(op: EnrollmentOperation, input: CredentialDefinition) {

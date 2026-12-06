@@ -32,10 +32,12 @@ test('launcher configuration cannot select arbitrary destinations, plaintext sec
 
 test('host initialization uses embedded identity credentials, not external issuer grants', () => {
   const host = { role: 'host', stateDirectory: resolve('private/host'), asset, development: true, publicOrigin: 'http://127.0.0.1:18080',
-    listenPort: 18080, controlPort: 17000, forwardPorts: [19001], ownerBridgeIds: ['alpha'],
+    listenPort: 18080, controlPort: 17000, forwardPorts: [19001, 19002, 19003],
     limits: { maxConcurrent: 4, maxBodyBytes: 65536, maxDurationMs: 30000 },
     identity: { ownerEmail: 'owner@example.com', connectorTtlSeconds: 60 } };
   expect(LaunchConfigSchema.safeParse(host).success).toBe(true);
+  expect(LaunchConfigSchema.safeParse({ ...host, forwardPorts: [19001] }).success).toBe(false); // three ports per bridge
+  expect(LaunchConfigSchema.safeParse({ ...host, ownerBridgeIds: ['alpha'] }).success).toBe(true); // legacy seed remains accepted
   expect(LaunchConfigSchema.safeParse({ ...host, trust: [], connectorIssuer: {} }).success).toBe(false);
   const command = parseCommandLine(['host', '--config', 'x', '--init', '--secrets-stdin']);
   expect(parseSecretPacket(command, { passphrase: 'synthetic', confirmPassphrase: 'synthetic', ownerPassword: 'owner-password-12345' }).ownerPassword).toBe('owner-password-12345');

@@ -27,6 +27,11 @@ export interface ReadyBinding extends BindingAssignment {
 export function isBridgeId(value: string): boolean {
   return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(value);
 }
+/** Names that collide with host routes or well-known paths can never become bridges. */
+const RESERVED_BRIDGE_IDS = new Set(['auth', 'owner', 'api', 'b', 'mcp', 'resources', 'connectors', 'bindings', 'setup', 'well-known', 'health', 'static']);
+export function isReservedBridgeId(value: string): boolean { return RESERVED_BRIDGE_IDS.has(value); }
+/** Forward ports reserved per bridge: active binding, successor, and one retiring generation. */
+export const PORTS_PER_BRIDGE = 3;
 
 export function bridgePath(id: string): string {
   if (!isBridgeId(id)) throw new Error('Invalid bridge ID');

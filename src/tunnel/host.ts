@@ -16,6 +16,8 @@ import { boundedJson, freePort, portClosed, probeProof, until } from './native-h
 export interface NativeHostOptions {
   directory: string; assets: NativeAssets; supervisor: ProcessSupervisor; bridges: BridgeCatalog; credentials: CredentialVerifier;
   issuer: string; audience: string; controlPort: number; forwardPorts: readonly number[];
+  /** Reserved ports of a bridge from the catalog (pool entries not reserved for that bridge are never used for it). */
+  portsFor?(bridgeId: string): readonly number[];
   /** Explicit isolated-fixture exception only. Production issuer and published control URL require HTTPS. */
   allowLoopbackHttp?: boolean;
   signal: AbortSignal;
@@ -36,7 +38,7 @@ export async function startNativeHost(options: NativeHostOptions) {
   let api: ReturnType<typeof Bun.serve> | undefined, timer: Timer | undefined, sweeping = false, closed = false;
   const configuration = join(directory, `frps-${crypto.randomUUID()}.json`);
   const lifetime = new AbortController();
-  const bindings = createBindings({ bridges: options.bridges, ports: options.forwardPorts,
+  const bindings = createBindings({ bridges: options.bridges, ports: options.forwardPorts, portsFor: options.portsFor,
     nextGeneration: () => state.query<{ value: number }, []>('UPDATE generation SET value=value+1 WHERE id=1 RETURNING value').get()!.value,
     withdrawalTimeoutMs: 15_000, retireGraceMs: 130_000, portClosed, report: options.report,
     async nativeOnline(a) {

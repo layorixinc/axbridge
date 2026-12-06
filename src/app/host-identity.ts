@@ -21,8 +21,11 @@ type Identity = Awaited<ReturnType<typeof openBetterAuthIdentity>>;
 type OwnerPolicyIdentity = Pick<Identity, 'issuer' | 'ownerSubject' | 'hostedClients' | 'hostedResources'
   | 'isOwnerSession' | 'ownerAccessToken' | 'ownerSessionAccessToken' | 'resetHostedClient' | 'disableHostedClient' | 'createMember'>;
 
-export async function openHostIdentity(config: HostLaunchConfig, state: string, vault: SecretStore, initialize: boolean, ownerPassword?: string, members?: BridgeMembership) {
-  const reviewed = JSON.stringify({ origin: config.publicOrigin, email: config.identity.ownerEmail, bridges: config.ownerBridgeIds });
+/** One hosted MCP resource for every bridge; which bridges a token reaches is decided per request from the live catalog. */
+export const hostedResourceOf = (publicOrigin: string) => publicOrigin + '/mcp';
+export async function openHostIdentity(config: HostLaunchConfig, state: string, vault: SecretStore, initialize: boolean, ownerPassword?: string, members?: BridgeMembership & { bridgesOf?(principalId: string): readonly string[] }) {
+  const reviewed = JSON.stringify({ origin: config.publicOrigin, email: config.identity.ownerEmail });
+  const legacyReviewed = JSON.stringify({ origin: config.publicOrigin, email: config.identity.ownerEmail, bridges: config.ownerBridgeIds });
   let bootstrap: z.infer<typeof bootstrapSchema>;
   if (initialize) {
     if (!ownerPassword || await vault.get(bootstrapRef)) throw new Error('Explicit fresh owner initialization required');
@@ -32,24 +35,25 @@ export async function openHostIdentity(config: HostLaunchConfig, state: string, 
   } else {
     try { bootstrap = bootstrapSchema.parse(JSON.parse((await vault.get(bootstrapRef)) ?? 'null')); }
     catch { throw new Error('Embedded owner bootstrap unavailable; external issuer state is not migrated'); }
-    if (bootstrap.reviewed !== reviewed) throw new Error('Reviewed owner origin/email/bridge scope changed');
+    if (bootstrap.reviewed !== reviewed && bootstrap.reviewed !== legacyReviewed) throw new Error('Reviewed owner origin/email changed');
   }
   const issuer = config.publicOrigin + '/auth', resources = new URL(config.publicOrigin); resources.protocol = 'https:';
   const ownerResource = resources.origin + '/resources/owner', connectorResource = resources.origin + '/resources/connector';
-  const bridgeOf = new Map(config.ownerBridgeIds.map(id => [config.publicOrigin + bridgePath(id), id]));
+  const hostedResource = hostedResourceOf(config.publicOrigin);
   const identity = await openBetterAuthIdentity({ directory: join(state, 'identity'), issuer, ownerResource, connectorResource,
     owner: { email: config.identity.ownerEmail, password: bootstrap.password }, secret: bootstrap.secret,
     vault, initialize, allowLoopbackHttp: config.development, tokenTtlSeconds: config.identity.connectorTtlSeconds,
-    hostedResources: config.ownerBridgeIds.map(id => config.publicOrigin + bridgePath(id)), hostedClients: HOSTED_CLIENT_PROFILES,
+    hostedResources: [hostedResource], hostedClients: HOSTED_CLIENT_PROFILES,
     hostedTtlSeconds: config.identity.agentTtlSeconds,
-    admitSubject: (subject, resource) => { const bridgeId = bridgeOf.get(resource); return Boolean(bridgeId && members?.isMember(bridgeId, credentialPrincipalId({ issuer, subject }))); } });
+    // A member may consent when it is an active member of at least one bridge; per-bridge access is enforced on every request.
+    admitSubject: (subject, resource) => resource === hostedResource && Boolean(members?.bridgesOf?.(credentialPrincipalId({ issuer, subject })).length) });
   try { if (initialize) await vault.set(bootstrapRef, JSON.stringify(bootstrap)); }
   catch (error) { await identity.close(); throw error; }
   const jwksUrl = issuer + '/jwks';
   const trust: CredentialTrust[] = [{ use: 'agent', issuer, audience: ownerResource, jwksUrl, algorithms: ['RS256'] },
     { use: 'connector', issuer, audience: connectorResource, jwksUrl, algorithms: ['RS256'] },
-    ...identity.hostedResources.map(audience => ({ use: 'agent' as const, issuer, audience, jwksUrl, algorithms: ['RS256' as const] }))];
-  return { identity, trust, connectorResource,
+    { use: 'agent', issuer, audience: hostedResource, jwksUrl, algorithms: ['RS256'] }];
+  return { identity, trust, connectorResource, hostedResource,
     async jwksFetch(url: string, request: RequestInit) {
       if (url !== jwksUrl || request.method !== 'GET') throw new Error('Unapproved local JWKS request');
       return identity.handler(new Request(url, request));
@@ -58,13 +62,13 @@ export async function openHostIdentity(config: HostLaunchConfig, state: string, 
 }
 
 /** Only framework-authenticated owner flows can durably promote issuer evidence into bridge policy. */
-export async function createHostTokenPolicy(identity: OwnerPolicyIdentity, authority: CredentialAuthority, catalog: CredentialStore, bridgeIds: readonly string[]) {
+export async function createHostTokenPolicy(identity: OwnerPolicyIdentity, authority: CredentialAuthority, catalog: CredentialStore, bridges: { get(id: string): unknown; list(ownerId: string): readonly { id: string }[] }) {
   const pinned = await authority.inspectIssuerToken('agent', await identity.ownerAccessToken());
   if (!pinned?.client_id || !['bridge:manage', 'bridge:access'].every(scope => pinned.scope.split(/\s+/).includes(scope)))
     throw new Error('Owner bootstrap issuer evidence rejected');
-  const owner = { issuer: pinned.iss, subject: pinned.sub };
-  const resources = new Map(bridgeIds.map(id => [new URL(identity.issuer).origin + bridgePath(id), id]));
-  const reviewedBridges = new Set(bridgeIds);
+  const owner = { issuer: pinned.iss, subject: pinned.sub }, ownerPrincipal = credentialPrincipalId(owner);
+  const hostedResource = identity.hostedResources[0]!;
+  const reviewedBridge = (id: string) => isBridgeId(id) && Boolean(bridges.get(id));
   const mint = async (headers: Headers, previous?: CredentialRecord) => {
     const accessToken = await identity.ownerSessionAccessToken(headers);
     if (!accessToken) return null;
@@ -74,8 +78,9 @@ export async function createHostTokenPolicy(identity: OwnerPolicyIdentity, autho
       throw new Error('Owner issuance identity changed');
     if (!await identity.isOwnerSession(headers)) return null;
     if (previous) checkRecord(previous);
+    // Owner credentials carry the '*' marker: resolved to the owner's live bridge set on every verification.
     const record = catalog.register({ credentialId: crypto.randomUUID(), issuer: evidence.iss, subject: evidence.sub, tokenId: evidence.jti,
-      owner, use: 'agent', audience: evidence.aud, capabilities: ['bridge:manage', 'bridge:access'], bridgeIds: [...reviewedBridges], expiresAt: evidence.exp * 1000 });
+      owner, use: 'agent', audience: evidence.aud, capabilities: ['bridge:manage', 'bridge:access'], bridgeIds: ['*'], expiresAt: evidence.exp * 1000 });
     return { record, grant: { access_token: accessToken, token_type: 'Bearer' as const, expires_at: evidence.exp } };
   };
   type InternalGrant = NonNullable<Awaited<ReturnType<typeof mint>>>;
@@ -87,7 +92,7 @@ export async function createHostTokenPolicy(identity: OwnerPolicyIdentity, autho
       || current.owner.issuer !== owner.issuer || current.owner.subject !== owner.subject || current.use !== 'agent' || current.audience !== pinned.aud
       || current.expiresAt !== original.expiresAt || current.capabilities.length !== 2
       || !current.capabilities.includes('bridge:manage') || !current.capabilities.includes('bridge:access')
-      || current.bridgeIds.length !== reviewedBridges.size || current.bridgeIds.some(id => !reviewedBridges.has(id)))
+      || current.bridgeIds.length !== 1 || current.bridgeIds[0] !== '*')
       throw new IdentityGrantError('owner_grant_policy_changed');
     return current.expiresAt > Date.now();
   };
@@ -97,7 +102,7 @@ export async function createHostTokenPolicy(identity: OwnerPolicyIdentity, autho
     return client;
   };
   return {
-    resources: [...resources.keys()],
+    resources: [hostedResource],
     /** Explicit external issuance remains fresh and independent from the internal console grant. */
     async issue(headers: Headers) { return (await mint(headers))?.grant ?? null; },
     /** Cache the server-only token, never the caller's session authorization decision. */
@@ -114,17 +119,19 @@ export async function createHostTokenPolicy(identity: OwnerPolicyIdentity, autho
     },
     async registerHosted(accessToken: string) {
       const evidence = await authority.inspectIssuerToken('agent', accessToken);
-      const bridgeId = evidence ? resources.get(evidence.aud) : undefined;
-      const member = Boolean(evidence && bridgeId && evidence.sub !== identity.ownerSubject && catalog.members.isMember(bridgeId, credentialPrincipalId({ issuer: evidence.iss, subject: evidence.sub })));
-      if (!evidence?.client_id || evidence.iss !== pinned.iss || (evidence.sub !== identity.ownerSubject && !member) || !identity.hostedClients.some(client => client.clientId === evidence.client_id)
-        || !bridgeId || !identity.hostedResources.includes(evidence.aud) || !evidence.scope.split(/\s+/).includes('bridge:access')
+      const principal = evidence ? credentialPrincipalId({ issuer: evidence.iss, subject: evidence.sub }) : '';
+      const isOwner = Boolean(evidence && evidence.sub === identity.ownerSubject);
+      const memberBridges = evidence && !isOwner ? catalog.members.bridgesOf(principal).filter(reviewedBridge) : [];
+      if (!evidence?.client_id || evidence.iss !== pinned.iss || (!isOwner && memberBridges.length === 0) || !identity.hostedClients.some(client => client.clientId === evidence.client_id)
+        || evidence.aud !== hostedResource || !evidence.scope.split(/\s+/).includes('bridge:access')
         || evidence.scope.split(/\s+/).some(scope => !(HOSTED_SCOPES as readonly string[]).includes(scope))) throw new Error('Hosted issuer evidence rejected');
-      // A member credential's principal is the member; the owner's remains the owner. Neither comes from a request header.
+      // Owner tokens reach the owner's live bridge set ('*'); member tokens are pinned to the bridges they belonged to at authorization. Neither comes from a request header.
       catalog.hosted.register(evidence.client_id, { credentialId: crypto.randomUUID(), issuer: evidence.iss, subject: evidence.sub, tokenId: evidence.jti,
-        owner: member ? { issuer: evidence.iss, subject: evidence.sub } : owner, use: 'agent', audience: evidence.aud, capabilities: ['bridge:access'], bridgeIds: [bridgeId], expiresAt: evidence.exp * 1000 });
+        owner: isOwner ? owner : { issuer: evidence.iss, subject: evidence.sub }, use: 'agent', audience: evidence.aud, capabilities: ['bridge:access'],
+        bridgeIds: isOwner ? ['*'] : memberBridges, expiresAt: evidence.exp * 1000 });
     },
     async createMember(headers: Headers, input: { bridgeId: string; email: string; password: string }) {
-      if (!reviewedBridges.has(input.bridgeId)) return null;
+      if (!reviewedBridge(input.bridgeId)) return null;
       const subject = await identity.createMember(headers, { email: input.email, password: input.password });
       if (!subject) return null;
       const record = catalog.members.add(input.bridgeId, { issuer: identity.issuer, subject }, input.email);
@@ -132,15 +139,17 @@ export async function createHostTokenPolicy(identity: OwnerPolicyIdentity, autho
     },
     async members(headers: Headers) {
       if (!await identity.isOwnerSession(headers)) return null;
-      return bridgeIds.flatMap(bridgeId => catalog.members.list(bridgeId).map(member => ({ bridgeId, principalId: member.principalId, email: member.email, revoked: member.revokedAt !== null })));
+      return catalog.members.listAll().map(member => ({ bridgeId: member.bridgeId, principalId: member.principalId, email: member.email, revoked: member.revokedAt !== null }));
     },
     async revokeMember(headers: Headers, input: { bridgeId: string; principalId: string }) {
       if (!await identity.isOwnerSession(headers)) return null;
-      if (!reviewedBridges.has(input.bridgeId)) return null;
+      if (!isBridgeId(input.bridgeId)) return null;
       for (const credentialId of catalog.members.revoke(input.bridgeId, input.principalId)) authority.revoke(credentialId);
       authority.recheck();
       return { revoked: true };
     },
+    ownerPrincipal,
+    hasBridge: reviewedBridge,
     async clients(headers: Headers) {
       if (!await identity.isOwnerSession(headers)) return null;
       return identity.hostedClients.map(client => ({ ...client, revoked: catalog.hosted.isRevoked(client.clientId) }));
@@ -184,7 +193,7 @@ export function startHostIdentityServer(options: {
           if (!options.ready()) return json({ code: 'host_starting' }, 503);
           return await options.identity.isOwnerSession(request.headers) ? authHtml(managementPage()) : Response.redirect(options.publicOrigin + '/auth/login', 303);
         }
-        if (/^\/owner\/(?:bridges(?:\/[a-z0-9-]{1,63}\/publication)?|(?:operations|requests)\/[a-f0-9-]{36}|enrollments(?:\/[a-f0-9-]{36}(?:\/revoke)?)?)$/.test(path)) {
+        if (/^\/owner\/(?:bridges(?:\/[a-z0-9-]{1,63}\/(?:publication|delete))?|(?:operations|requests)\/[a-f0-9-]{36}|enrollments(?:\/[a-f0-9-]{36}(?:\/revoke)?)?)$/.test(path)) {
           const management = options.management?.();
           if (!options.ready() || !management) return json({ code: 'host_starting' }, 503);
           return await management(canonical);
@@ -203,8 +212,9 @@ export function startHostIdentityServer(options: {
           return clients ? authHtml(accessPage(clients, options.policy.resources)) : Response.redirect(options.publicOrigin + '/auth/login', 303);
         }
         if (request.method === 'GET' && path.startsWith('/.well-known/oauth-protected-resource/')) {
-          const resource = options.publicOrigin + path.slice('/.well-known/oauth-protected-resource'.length);
-          return options.policy.resources.includes(resource) ? json({ resource, authorization_servers: [options.identity.issuer],
+          // Any existing bridge path advertises the host's single hosted resource; unknown or deleted names stay 404.
+          const match = /^\/\.well-known\/oauth-protected-resource\/b\/([a-z0-9-]{1,63})\/mcp$/.exec(path);
+          return match && options.policy.hasBridge(match[1]!) ? json({ resource: options.policy.resources[0], authorization_servers: [options.identity.issuer],
             scopes_supported: [...HOSTED_SCOPES], bearer_methods_supported: ['header'] }) : json({ code: 'unknown_resource' }, 404);
         }
         if (request.method === 'GET' && path === '/.well-known/oauth-authorization-server/auth')
@@ -235,7 +245,7 @@ export function startHostIdentityServer(options: {
           const raw = await request.json();
           if (path === '/owner/members') {
             const body = z.object({ bridgeId: z.string().refine(isBridgeId), email: z.email().max(254), password: z.string().min(12).max(128) }).strict().safeParse(raw);
-            if (!body.success || !options.policy.resources.includes(options.publicOrigin + bridgePath(body.data.bridgeId))) return json({ code: 'invalid_owner_request' }, 400);
+            if (!body.success || !options.policy.hasBridge(body.data.bridgeId)) return json({ code: 'invalid_owner_request' }, 400);
             if (!await options.identity.isOwnerSession(request.headers)) return json({ code: 'owner_session_required' }, 401);
             const created = await options.policy.createMember(request.headers, body.data);
             return created ? json(created, 201) : json({ code: 'owner_session_required' }, 401);

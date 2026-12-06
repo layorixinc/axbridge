@@ -25,13 +25,18 @@ export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket
     if (!initialize) { const lock = await holdInstanceLock(config.stateDirectory, 'host'); resources.push(() => lock.release()); }
     const state = await stateDirectory(config, initialize);
     const vault = await (initialize ? createVault : openVault)({ directory: join(state, 'vault'), passphrase: secrets.passphrase }); resources.push(() => vault.close());
-    const hosts = openHostStore(join(state, 'host.sqlite')); resources.push(() => hosts.close());
+    const hosts = openHostStore(join(state, 'host.sqlite'), { forwardPorts: config.forwardPorts, maxBridges: config.maxBridges }); resources.push(() => hosts.close());
     const credentials = openCredentialStore(join(state, 'credentials.sqlite')); resources.push(() => credentials.close());
     const assets = await launchAssets(config);
     const embedded = await openHostIdentity(config, state, vault, initialize, secrets.ownerPassword, credentials.members); resources.push(() => embedded.identity.close());
     const authority = createCredentialAuthority({ store: credentials, trust: embedded.trust, jwksFetch: embedded.jwksFetch,
-      allowLoopbackHttp: config.development }); resources.push(() => authority.close());
-    const policy = await createHostTokenPolicy(embedded.identity, authority, credentials, config.ownerBridgeIds);
+      allowLoopbackHttp: config.development, ownerBridges: principalId => hosts.bridges.list(principalId).map(bridge => bridge.id) }); resources.push(() => authority.close());
+    const policy = await createHostTokenPolicy(embedded.identity, authority, credentials, hosts.bridges);
+    // Legacy seed: names from the configuration become owned records once; bridges are managed in the console afterwards.
+    for (const id of config.ownerBridgeIds) {
+      if (hosts.bridges.get(id) || hosts.bridges.isTombstoned(id)) continue;
+      await hosts.bridges.save({ id, ownerId: policy.ownerPrincipal, connectorId: crypto.randomUUID(), desiredState: 'unpublished' }, null);
+    }
     if (initialize) {
       await markInitialized(state, 'host'); status('initialized', { role: 'host' }); return;
     }
@@ -42,14 +47,15 @@ export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket
     signal.throwIfAborted();
     const native = await startNativeHost({ directory: join(state, 'native-owned'), assets, supervisor: createProcessSupervisor(), bridges: hosts.bridges,
       credentials: authority, issuer: embedded.identity.issuer, audience: embedded.connectorResource, controlPort: config.controlPort,
-      forwardPorts: config.forwardPorts, allowLoopbackHttp: config.development, signal,
+      forwardPorts: config.forwardPorts, portsFor: id => hosts.bridges.ports(id), allowLoopbackHttp: config.development, signal,
       report: (event, fields) => status(event, { role: 'host', ...fields }) }); resources.push(() => native.close());
     const publication = createPublicationService({ bridges: hosts.bridges, operations: hosts.publications, bindings: native.bindings, credentials: authority }); resources.push(() => publication.close());
     const management = createPublicationServer({ service: publication, publicOrigin: config.publicOrigin, allowLoopbackHttp: config.development }); resources.push(() => management.close());
     const enrollmentService = createEnrollmentService({ catalog: credentials, enrollments: credentials.enrollments,
       authority, bridges: hosts.bridges, vault, issuer: embedded.identity.connectors });
     const enrollment = createEnrollmentServer({ service: enrollmentService, publicOrigin: config.publicOrigin, allowLoopbackHttp: config.development }); resources.push(() => enrollment.close());
-    ownerManagement = createOwnerManagement({ publicOrigin: config.publicOrigin, bridgeIds: config.ownerBridgeIds, publication, enrollment: enrollmentService, issue: policy.management });
+    ownerManagement = createOwnerManagement({ publicOrigin: config.publicOrigin, bridgeIds: () => hosts.bridges.list(policy.ownerPrincipal).map(bridge => bridge.id),
+      hostedResource: embedded.hostedResource, publication, enrollment: enrollmentService, issue: policy.management });
     const gateway = await startHostGateway({ role: 'host', publicOrigin: config.publicOrigin, listen: { hostname: '127.0.0.1', port: 0 },
       stateDirectory: state, limits: config.limits }, { bridges: hosts.bridges, bindings: native.bindings, credentials: authority, members: credentials.members }); resources.push(() => gateway.close());
     listener.activate({ gateway: `http://127.0.0.1:${gateway.address.port}`, management: management.url, enrollment: enrollment.url, bindings: native.controlUrl });

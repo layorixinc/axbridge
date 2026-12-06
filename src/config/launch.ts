@@ -12,8 +12,11 @@ const asset = z.object({ path: absolute, sha256: z.string().regex(/^[a-f0-9]{64}
 const base = { stateDirectory: absolute, asset: asset.optional(), development: z.boolean().default(false) };
 const host = z.object({ ...base, role: z.literal('host'), publicOrigin: endpoint,
   listenPort: z.number().int().min(1024).max(65535), controlPort: z.number().int().min(1024).max(65535),
-  forwardPorts: z.array(z.number().int().min(1024).max(65535)).min(1).max(1024), limits: RouteLimitsSchema,
-  ownerBridgeIds: z.array(z.string().refine(isBridgeId)).min(1).max(128),
+  /** Pool of loopback ports; each bridge reserves three from it at creation. */
+  forwardPorts: z.array(z.number().int().min(1024).max(65535)).min(3).max(1024), limits: RouteLimitsSchema,
+  /** Legacy seed: names listed here are created as owner bridges on start if absent (idempotent). Bridges are managed in the owner console. */
+  ownerBridgeIds: z.array(z.string().refine(isBridgeId)).max(128).default([]),
+  maxBridges: z.number().int().min(1).max(1024).default(32),
   identity: z.object({ ownerEmail: z.email().max(254).toLowerCase(), connectorTtlSeconds: z.number().int().min(15).max(600).default(120),
     agentTtlSeconds: z.number().int().min(15).max(600).default(600) }).strict(),
 }).strict();

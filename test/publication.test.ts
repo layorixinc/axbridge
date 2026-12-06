@@ -13,7 +13,7 @@ const cleanup: Array<() => unknown | Promise<unknown>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'axbridge-publication-')); cleanup.push(() => rm(root, { recursive: true, force: true }));
-  const file = join(root, 'host.sqlite'), store = openHostStore(file); cleanup.push(() => store.close());
+  const file = join(root, 'host.sqlite'), store = openHostStore(file, { forwardPorts: [17001, 17002, 17003, 17004, 17005, 17006], maxBridges: 8 }); cleanup.push(() => store.close());
   const revoked = new AbortController();
   const owner: CredentialLease = { credentialId: 'owner', principal: { id: 'owner' }, use: 'agent', capabilities: ['bridge:manage'], bridgeIds: ['alpha'], expiresAt: Date.now() + 60_000, revoked: revoked.signal };
   const credentials: CredentialVerifier = { async verify(p) { return p.use === 'agent' && p.authorization === 'Bearer owner' ? owner : p.use === 'agent' && p.authorization === 'Bearer other' ? { ...owner, principal: { id: 'other' } } : null; } };
@@ -96,7 +96,7 @@ test('restart preserves desired policy and replay receipts, but interrupted work
 });
 
 test('only one lifecycle worker may own a host database', async () => {
-  const f = await fixture(), second = openHostStore(f.file); cleanup.push(() => second.close());
+  const f = await fixture(), second = openHostStore(f.file, { forwardPorts: [17001, 17002, 17003, 17004, 17005, 17006], maxBridges: 8 }); cleanup.push(() => second.close());
   expect(() => createPublicationService({ bridges: second.bridges, operations: second.publications, bindings: f.bindings, credentials: f.credentials })).toThrow();
 });
 
@@ -126,7 +126,7 @@ test('version-1 migration preserves bridge ownership, connector slot and policy 
   INSERT INTO bridges VALUES ('alpha','existing-owner','existing-connector','published',7);
   PRAGMA application_id = 1096303186; PRAGMA user_version = 1;`);
   original.close(true);
-  const migrated = openHostStore(file); cleanup.push(() => migrated.close());
+  const migrated = openHostStore(file, { forwardPorts: [17001, 17002, 17003, 17004, 17005, 17006], maxBridges: 8 }); cleanup.push(() => migrated.close());
   expect(migrated.bridges.get('alpha')).toEqual({ id: 'alpha', ownerId: 'existing-owner', connectorId: 'existing-connector', desiredState: 'published', revision: 7 });
   const release = migrated.publications.claim();
   const accepted = migrated.publications.accept('existing-owner', { kind: 'publication', command: { version: 1, requestId: crypto.randomUUID(), bridgeId: 'alpha', expectedRevision: 7, desiredState: 'unpublished' } });

@@ -23,10 +23,13 @@ export function createEnrollmentService(options: {
     if (!current || current.ownerId !== credentialPrincipalId(op.owner) || current.connectorId !== op.connectorId || (exact && current.revision !== op.bridgeRevision))
       throw new EnrollmentError(409, 'bridge_registration_changed');
   }
+  /** '*' records reach every bridge the owner principal currently owns; explicit lists stay literal. */
+  const inScope = (record: { bridgeIds: readonly string[]; owner: { issuer: string; subject: string } }, bridgeId: string) =>
+    record.bridgeIds.includes('*') ? bridges.get(bridgeId)?.ownerId === credentialPrincipalId(record.owner) : record.bridgeIds.includes(bridgeId);
   function creator(op: EnrollmentOperation) {
     const current = catalog.get(op.creatorCredentialId), now = Date.now();
     if (!current || current.revokedAt !== null || current.use !== 'agent' || current.expiresAt <= now || op.creatorExpiresAt <= now
-      || !current.capabilities.includes('bridge:manage') || !current.bridgeIds.includes(op.bridgeId)
+      || !current.capabilities.includes('bridge:manage') || !inScope(current, op.bridgeId)
       || credentialPrincipalId(current.owner) !== credentialPrincipalId(op.owner)) throw new EnrollmentError(403, 'creator_no_longer_authorized', op.operationId);
     bridge(op, true);
   }
@@ -125,6 +128,18 @@ export function createEnrollmentService(options: {
       const revoked = enrollments.revoke(id);
       for (const credentialId of [revoked.definition?.credentialId, ...revoked.retiringCredentialIds]) if (credentialId && catalog.get(credentialId)) authority.revoke(credentialId);
       return { version: 1 as const, revoked: true as const, ...await cleanup(id) };
+    },
+    /** Revokes every non-terminal enrollment of a bridge (used by bridge deletion); cleanup outcomes are reported per operation. */
+    async revokeBridge(authorization: string, bridgeId: string) {
+      const permission = await manage(authorization, bridgeId);
+      const results: Array<{ operationId: string; issuerCleanup: string }> = [];
+      for (const op of enrollments.recent(bridgeId)) {
+        if (credentialPrincipalId(op.owner) !== permission.lease.principal.id || op.state === 'revoked') continue;
+        const revoked = enrollments.revoke(op.operationId);
+        for (const credentialId of [revoked.definition?.credentialId, ...revoked.retiringCredentialIds]) if (credentialId && catalog.get(credentialId)) authority.revoke(credentialId);
+        results.push({ operationId: op.operationId, ...await cleanup(op.operationId) });
+      }
+      return results;
     },
     async abandon(authorization: string) {
       const lease = await authority.verify({ use: 'connector', token: token(authorization) });

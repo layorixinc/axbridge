@@ -9,7 +9,10 @@ export type OwnerManagement = (request: Request) => Promise<Response>;
 
 /** Browser session to existing owner services. Management credentials never enter the response. */
 export function createOwnerManagement(options: {
-  publicOrigin: string; bridgeIds: readonly string[]; publication: PublicationService; enrollment: EnrollmentService;
+  publicOrigin: string; publication: PublicationService; enrollment: EnrollmentService;
+  /** Live bridge names owned by the signed-in owner (catalog, not configuration). */
+  bridgeIds(): readonly string[];
+  hostedResource: string;
   issue(headers: Headers): Promise<{ access_token: string } | null>;
 }): OwnerManagement {
   const json = (value: unknown, status = 200) => Response.json(value, { status, headers: {
@@ -33,17 +36,16 @@ export function createOwnerManagement(options: {
       if (request.method === 'GET') {
         if (path === '/owner/bridges') {
           const bridges = [];
-          for (const bridgeId of options.bridgeIds) {
+          for (const bridgeId of options.bridgeIds()) {
             try {
               const view = await options.publication.getBridge(authorization, bridgeId);
               const enrollments = await options.enrollment.recent(authorization, bridgeId);
               bridges.push({ bridgeId, view, enrollments });
             } catch (error) {
               if (!(error instanceof PublicationError) || error.code !== 'bridge_not_found') throw error;
-              bridges.push({ bridgeId, view: null, enrollments: [] });
             }
           }
-          return json({ version: 1, bridges });
+          return json({ version: 1, bridges, hostedResource: options.hostedResource });
         }
         const operation = /^\/owner\/operations\/([a-f0-9-]{36})$/.exec(path);
         if (operation) return json(await options.publication.getOperation(authorization, operation[1]!));
@@ -56,6 +58,14 @@ export function createOwnerManagement(options: {
         if (Buffer.byteLength(text) > 4096) return json({ code: 'owner_body_too_large' }, 413);
         const body: unknown = JSON.parse(text); request.signal.throwIfAborted();
         if (path === '/owner/bridges') return json(await options.publication.createBridge(authorization, body), 201);
+        const removal = /^\/owner\/bridges\/([a-z0-9-]{1,63})\/delete$/.exec(path);
+        if (removal) {
+          // Terminal, owner-confirmed: enrollments and member credentials for this bridge are revoked, access ends, the name is tombstoned.
+          if (!body || typeof body !== 'object' || !('bridgeId' in body) || body.bridgeId !== removal[1] || !('confirm' in body) || body.confirm !== true) return json({ code: 'bridge_path_mismatch' }, 400);
+          const enrollments = await options.enrollment.revokeBridge(authorization, removal[1]!);
+          const result = await options.publication.deleteBridge(authorization, removal[1]!);
+          return json({ version: 1, ...result, enrollments });
+        }
         const publication = /^\/owner\/bridges\/([a-z0-9-]{1,63})\/publication$/.exec(path);
         if (publication) {
           if (!body || typeof body !== 'object' || !('bridgeId' in body) || body.bridgeId !== publication[1]) return json({ code: 'bridge_path_mismatch' }, 400);

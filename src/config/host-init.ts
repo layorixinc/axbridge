@@ -11,14 +11,14 @@ const bridgeAnswer = z.string().transform(value => value.split(/[\s,]+/).filter(
 const emailAnswer = z.string().trim().pipe(z.email('Enter a valid email address').max(254));
 const answers = z.object({ publicOrigin: originAnswer, bridgeIds: bridgeAnswer, ownerEmail: emailAnswer }).strict();
 
-/** Only the values a host cannot know are asked; ports match the documented Cloudflare routes and leave three forward ports per bridge. */
+/** Only the values a host cannot know are asked; the port pool covers ten bridges (three loopback ports each) and the first names are seeded. */
 export function buildHostConfig(input: HostAnswers, home: string) {
   const parsed = answers.safeParse(input);
   if (!parsed.success) throw new Error('Invalid host configuration answers');
   const { publicOrigin, bridgeIds, ownerEmail } = parsed.data;
-  const forwardPorts = Array.from({ length: bridgeIds.length * 3 }, (_, index) => 17001 + index);
+  const forwardPorts = Array.from({ length: Math.max(10, bridgeIds.length) * 3 }, (_, index) => 17001 + index);
   return HostLaunchConfigSchema.parse({ role: 'host', stateDirectory: join(home, 'host-state'), development: false,
-    publicOrigin: publicOrigin.replace(/\/$/, ''), listenPort: 18080, controlPort: 17000, forwardPorts, ownerBridgeIds: bridgeIds,
+    publicOrigin: publicOrigin.replace(/\/$/, ''), listenPort: 18080, controlPort: 17000, forwardPorts, ownerBridgeIds: bridgeIds, maxBridges: 32,
     identity: { ownerEmail: ownerEmail.toLowerCase(), connectorTtlSeconds: 600, agentTtlSeconds: 600 },
     limits: { maxConcurrent: 16, maxBodyBytes: 1_048_576, maxDurationMs: 120_000 } });
 }

@@ -27,7 +27,7 @@ export async function startHostListener(options: { publicOrigin: string; port: n
     const auth = /^\/auth\/(?:jwks|\.well-known\/(?:openid-configuration|oauth-authorization-server)|oauth2\/(?:token|introspect|revoke|authorize|consent)|sign-in\/email|sign-out|login|consent|access|ui\.(?:js|css))$/.test(path)
       || /^\/owner\/(?:access-token|hosted-clients\/(?:revoke|reset)|members(?:\/revoke)?)$/.test(path)
       || path === '/.well-known/oauth-authorization-server/auth' || /^\/\.well-known\/oauth-protected-resource\/b\/[a-z0-9-]{1,63}\/mcp$/.test(path);
-    const owner = path === '/' || path === '/owner' || /^\/owner\/(?:ui\.(?:js|css)|bridges(?:\/[a-z0-9-]{1,63}\/publication)?|(?:operations|requests)\/[a-f0-9-]{36}|enrollments(?:\/[a-f0-9-]{36}(?:\/revoke)?)?)$/.test(path);
+    const owner = path === '/' || path === '/owner' || /^\/owner\/(?:ui\.(?:js|css)|bridges(?:\/[a-z0-9-]{1,63}\/(?:publication|delete))?|(?:operations|requests)\/[a-f0-9-]{36}|enrollments(?:\/[a-f0-9-]{36}(?:\/revoke)?)?)$/.test(path);
     const gateway = /^\/b\/[a-z0-9-]{1,63}\/mcp(?:\/cancel)?$/.test(path);
     const binding = /^\/bindings\/(reserve|status|withdraw)$/.test(path);
     const management = path === '/bridges' || /^\/bridges\/[a-z0-9-]{1,63}(?:\/publication)?$/.test(path) || /^\/operations\/[a-f0-9-]{36}$/.test(path);

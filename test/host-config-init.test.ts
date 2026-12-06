@@ -9,7 +9,7 @@ import { HostLaunchConfigSchema } from '../src/config/launch';
 test('answers become a validated host configuration with conservative defaults', () => {
   const config = buildHostConfig({ publicOrigin: 'https://axbridge.axsdk.ai', bridgeIds: 'canvas, notes', ownerEmail: 'Owner@Example.com' }, 'D:\\Users\\x\\.axbridge');
   expect(HostLaunchConfigSchema.safeParse(config).success).toBe(true);
-  expect(config).toMatchObject({ role: 'host', publicOrigin: 'https://axbridge.axsdk.ai', listenPort: 18080, controlPort: 17000, forwardPorts: [17001, 17002, 17003, 17004, 17005, 17006],
+  expect(config).toMatchObject({ role: 'host', publicOrigin: 'https://axbridge.axsdk.ai', listenPort: 18080, controlPort: 17000, forwardPorts: Array.from({ length: 30 }, (_, i) => 17001 + i),
     ownerBridgeIds: ['canvas', 'notes'], identity: { ownerEmail: 'owner@example.com', connectorTtlSeconds: 600, agentTtlSeconds: 600 }, stateDirectory: 'D:\\Users\\x\\.axbridge\\host-state', development: false });
   for (const bad of [{ publicOrigin: 'http://axbridge.axsdk.ai', bridgeIds: 'a', ownerEmail: 'a@b.c' }, { publicOrigin: 'https://x/path', bridgeIds: 'a', ownerEmail: 'a@b.c' },
     { publicOrigin: 'https://x', bridgeIds: '', ownerEmail: 'a@b.c' }, { publicOrigin: 'https://x', bridgeIds: 'Bad Name', ownerEmail: 'a@b.c' }, { publicOrigin: 'https://x', bridgeIds: 'a', ownerEmail: 'nope' }])
