@@ -30,7 +30,7 @@ async function wait(session: ConnectorSession, lead: number, signal: AbortSignal
   } finally { controller.abort(); }
 }
 function fields(reason: ConnectorFailure): Record<string, string | number> {
-  return { code: reason.code, phase: reason.phase, ...(reason.httpStatus === undefined ? {} : { httpStatus: reason.httpStatus }) };
+  return { code: reason.code, phase: reason.phase, ...(reason.httpStatus === undefined ? {} : { httpStatus: reason.httpStatus }), ...(reason.reason === undefined ? {} : { reason: reason.reason }) };
 }
 
 /** Reconnect transport only. No application request/body is retained by this policy. */

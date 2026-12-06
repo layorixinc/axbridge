@@ -16,6 +16,7 @@ export interface SetupProfile {
   /** Bounded diagnostics from the connector: which control phase failed and the host's HTTP status; never payloads or secrets. */
   phase?: string;
   httpStatus?: number;
+  reason?: string;
   bridgeId?: string;
   generation?: number;
 }
