@@ -80,6 +80,7 @@ export async function openBetterAuthIdentity(input: BetterAuthIdentityOptions) {
           ...(options.hostedResources.length ? { advertisedMetadata: { scopes_supported: [...HOSTED_SCOPES], token_endpoint_auth_methods_supported: ['none', 'client_secret_post'] as ('none' | 'client_secret_post')[] } } : {}),
           allowDynamicClientRegistration: false, allowUnauthenticatedClientRegistration: false,
           clientPrivileges: ({ user }) => Boolean(ownerId && user?.id === ownerId),
+          resourcePrivileges: ({ user, action }) => Boolean(ownerId && user?.id === ownerId && action === 'link'),
         })],
     });
     stage = 'schema';
@@ -143,7 +144,10 @@ export async function openBetterAuthIdentity(input: BetterAuthIdentityOptions) {
       const reviewed = JSON.stringify({ profile, resources: options.hostedResources });
       const saved = await vault.get(reference);
       const prior = saved ? z.object({ clientId: z.string(), reviewed: z.string() }).strict().parse(JSON.parse(saved)) : null;
-      if (prior && prior.reviewed !== reviewed) throw new Error('Reviewed hosted client configuration changed');
+      // The client identity (profile) is immutable; the resource list may change (the host moved to one shared hosted resource) and is migrated in place.
+      const priorReviewed = prior ? z.object({ profile: z.unknown(), resources: z.array(z.string()) }).strict().parse(JSON.parse(prior.reviewed)) : null;
+      if (priorReviewed && JSON.stringify(priorReviewed.profile) !== JSON.stringify(profile)) throw new Error('Reviewed hosted client configuration changed');
+      const resourcesChanged = Boolean(priorReviewed && JSON.stringify(priorReviewed.resources) !== JSON.stringify(options.hostedResources));
       const inventory = await auth.api.getOAuthClients({ headers });
       if (!inventory) throw new Error('Authenticated client inventory unavailable');
       const name = `Axbridge ${profile.name} OAuth`;
@@ -159,6 +163,10 @@ export async function openBetterAuthIdentity(input: BetterAuthIdentityOptions) {
       if (JSON.stringify(actual.redirect_uris) !== JSON.stringify(profile.redirectUris)
         || actual.grant_types.length !== 2 || !['authorization_code', 'refresh_token'].every(grant => actual.grant_types.includes(grant))
         || actual.scope.split(/\s+/).sort().join(' ') !== [...HOSTED_SCOPES].sort().join(' ')) throw new Error('Hosted client policy changed');
+      if (resourcesChanged) {
+        // Per-client resource links are a join table; the admin link endpoint is idempotent. Links to retired resources are inert (no longer configured).
+        for (const identifier of options.hostedResources) await auth.api.adminLinkClientResource({ headers, params: { identifier, client_id: actual.client_id } });
+      }
       await vault.set(reference, JSON.stringify({ clientId: actual.client_id, reviewed }));
       const info: HostedClientInfo = Object.freeze({ profileId, name: profile.name, clientId: actual.client_id, redirectUris: [...profile.redirectUris] });
       hostedClients.set(profileId, info);
