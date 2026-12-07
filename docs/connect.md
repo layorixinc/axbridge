@@ -16,6 +16,8 @@ The command writes a private, one-use bootstrap file and opens it in your browse
 
 If the host has an app zone, tick **Also expose this app's own web UI** to make the app itself reachable at `https://<bridge>.<zone>/` for signed-in owners and members; the owner console shows the link on the bridge card.
 
+If **Enroll and save** fails (expired or already-used token, wrong host origin), the profile is shown as *enrollment never completed* with only a **Remove local profile** button: remove it and create a new profile. Issue the token last, right before Enroll; it is one-use and expires in 10 minutes.
+
 Profiles are stored under `~/.axbridge/setup` (`%USERPROFILE%\.axbridge\setup` on Windows). If frp is not installed yet, the terminal first asks for consent to download it. `--directory <path>` chooses another private root; `--no-open` leaves the launcher file for you to open manually.
 
 ## Before you start

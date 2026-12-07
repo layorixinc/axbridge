@@ -12,6 +12,8 @@ export interface SetupProfile {
   /** Approved loopback origin of the app's own web UI, when the operator chose to expose it through the bridge's app hostname. */
   appOrigin?: string;
   revision: number | null;
+  /** Unlocked profiles only: false when enrollment never produced a host credential (remove and recreate with a fresh token). */
+  enrolled?: boolean;
   publication?: Publication;
   status: 'locked' | 'stopped' | 'connecting' | 'registered' | 'ready' | 'reconnecting' | 'renewing' | 'failed';
   code?: string;

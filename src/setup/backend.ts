@@ -30,7 +30,10 @@ export async function createSetupBackend(options: { directory: string; signal: A
  async function profile(id: string): Promise<SetupProfile> {
   const entry = (await repository.list()).find(item => item.id === id); if (!entry) throw new SetupError(404, 'profile_not_found');
   const h = unlocked.get(id), record = h ? await h.load() : undefined;
-  return { id, displayName: entry.metadata?.displayName ?? 'Incomplete profile', hostOrigin: entry.metadata?.hostOrigin,
+  // Enrolled means a host connector credential exists in the vault; without it the profile can only be removed and recreated with a fresh token.
+  let enrolled: boolean | undefined;
+  if (h) { const store = createConnectorStore(h.vault, 'connector'); try { enrolled = (await store.read()) !== null; } finally { await store.close(); } }
+  return { id, ...(enrolled !== undefined ? { enrolled } : {}), displayName: entry.metadata?.displayName ?? 'Incomplete profile', hostOrigin: entry.metadata?.hostOrigin,
    tunnelOrigin: entry.metadata?.tunnelOrigin, endpoint: entry.metadata?.endpoint, ...(entry.metadata?.appOrigin ? { appOrigin: entry.metadata.appOrigin } : {}), revision: record?.revision ?? null,
    ...(record ? { publication: record.publication } : {}), status: h ? 'stopped' : 'locked', ...(entry.code ? { code: entry.code } : {}), ...states.get(id) };
  }
@@ -86,6 +89,7 @@ export async function createSetupBackend(options: { directory: string; signal: A
    unlocked.set(input.id, await repository.open(input.id, input.passphrase)); states.delete(input.id); return profile(input.id); }),
   update: (input) => locked(async () => {
    if (!input.consent) throw new SetupError(403, 'destination_consent_required'); const h = handle(input.id);
+   if (!(await profile(input.id)).enrolled) throw new SetupError(409, 'enrollment_incomplete_remove_profile');
    if ((await h.load()).revision !== input.expectedRevision) throw new SetupError(409, 'revision_conflict');
    await stop(input.id); await h.replace(input.expectedRevision, input.publication, input.upstreamBearerToken, input.replaceUpstreamSecret); return profile(input.id);
   }),
@@ -97,7 +101,7 @@ export async function createSetupBackend(options: { directory: string; signal: A
    const store = createConnectorStore(h.vault, 'connector');
    let publication: Awaited<ReturnType<typeof openPublication>> | undefined;
    try {
-    if (!await store.read()) throw new SetupError(409, 'enrollment_incomplete_inspect_host');
+    if (!await store.read()) throw new SetupError(409, 'enrollment_incomplete_remove_profile');
     const assets = await options.assets(h.directory);
     publication = await openPublication({ policy: record.publication, bearerToken: record.upstreamBearerToken, signal });
     states.set(input.id, { status: 'connecting' });
