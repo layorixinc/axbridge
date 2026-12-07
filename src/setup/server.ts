@@ -15,7 +15,7 @@ const schemas = {
   manifest: z.object({ url: z.string().max(2048).refine(value => { try { const url = new URL(value); return localEndpoint(url.origin + url.pathname) && !url.search && !url.hash && url.pathname !== '/'; } catch { return false; } }), consent }).strict(),
   create: z.object({ displayName: z.string().trim().min(1).max(100), hostOrigin: origin, tunnelOrigin: origin, publication: PublicationSchema,
     passphrase: secret, confirmPassphrase: secret, enrollmentToken: z.string().regex(/^axenr1_[A-Za-z0-9_-]{43}$/),
-    upstreamBearerToken: bearer.optional(), consent }).strict().refine(value => value.passphrase === value.confirmPassphrase),
+    upstreamBearerToken: bearer.optional(), consent, appOrigin: z.string().max(2048).optional(), appConsent: z.boolean().optional() }).strict().refine(value => value.passphrase === value.confirmPassphrase),
   unlock: id.extend({ passphrase: secret }).strict(),
   update: id.extend({ expectedRevision: z.number().int().positive(), publication: PublicationSchema, upstreamBearerToken: bearer.optional(),
     replaceUpstreamSecret: z.boolean(), consent }).strict(),

@@ -9,7 +9,9 @@ import { endpointSchema } from '../mcp/policy';
 import { isPublicOrigin } from '../config/endpoints';
 import { SetupError } from './contracts';
 const metadataSchema = z.object({ version: z.literal(1), id: z.uuid(), displayName: z.string().min(1).max(100),
- hostOrigin: z.string().refine(isPublicOrigin), tunnelOrigin: z.string().refine(isPublicOrigin), endpoint: endpointSchema }).strict();
+ hostOrigin: z.string().refine(isPublicOrigin), tunnelOrigin: z.string().refine(isPublicOrigin), endpoint: endpointSchema,
+ /** Immutable like the endpoint: the one loopback origin whose web UI the connector may relay for app-host requests. */
+ appOrigin: z.string().max(2048).refine(value => { try { const url = new URL(value); return url.origin === value && url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) && Boolean(url.port); } catch { return false; } }).optional() }).strict();
 const recordSchema = z.object({ version: z.literal(1), revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), publication: PublicationSchema,
  upstreamBearerToken: z.string().min(1).max(16384).refine(value => !/[\u0000-\u0020\u007f]/.test(value)).optional() }).strict();
 export type ProfileMetadata = z.infer<typeof metadataSchema>;

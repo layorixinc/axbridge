@@ -13,6 +13,8 @@ export function createOwnerManagement(options: {
   /** Live bridge names owned by the signed-in owner (catalog, not configuration). */
   bridgeIds(): readonly string[];
   hostedResource: string;
+  /** Zone for each bridge's app UI hostname, when the host serves one. */
+  appHostSuffix?: string;
   issue(headers: Headers): Promise<{ access_token: string } | null>;
 }): OwnerManagement {
   const json = (value: unknown, status = 200) => Response.json(value, { status, headers: {
@@ -45,7 +47,7 @@ export function createOwnerManagement(options: {
               if (!(error instanceof PublicationError) || error.code !== 'bridge_not_found') throw error;
             }
           }
-          return json({ version: 1, bridges, hostedResource: options.hostedResource });
+          return json({ version: 1, bridges, hostedResource: options.hostedResource, ...(options.appHostSuffix ? { appHostSuffix: options.appHostSuffix } : {}) });
         }
         const operation = /^\/owner\/operations\/([a-f0-9-]{36})$/.exec(path);
         if (operation) return json(await options.publication.getOperation(authorization, operation[1]!));

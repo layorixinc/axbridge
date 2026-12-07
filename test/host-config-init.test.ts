@@ -22,16 +22,16 @@ test('the default host.json is written only when absent, only for the default pa
   try {
     const home = await privateDirectory(join(root, '.axbridge'), true), path = join(home, 'host.json');
     let prompts = 0;
-    const ask = async (label: string) => { prompts++; return label.startsWith('Public') ? 'https://axbridge.axsdk.ai' : label.startsWith('Bridge') ? 'canvas' : 'owner@axbridge.invalid'; };
+    const ask = async (label: string) => { prompts++; return label.startsWith('Public') ? 'https://axbridge.axsdk.ai' : label.startsWith('Bridge') ? 'canvas' : label.startsWith('App UI zone') ? 'agxbridge.ai' : 'owner@axbridge.invalid'; };
     expect(await ensureHostConfig({ path, isDefault: true, interactive: true, ask })).toBe('created');
-    expect(prompts).toBe(3);
+    expect(prompts).toBe(4);
     const written = JSON.parse(await readFile(path, 'utf8')); expect(written.ownerBridgeIds).toEqual(['canvas']);
     expect((await stat(path)).size).toBeGreaterThan(0);
-    expect(await ensureHostConfig({ path, isDefault: true, interactive: true, ask })).toBe('existing'); expect(prompts).toBe(3);
+    expect(await ensureHostConfig({ path, isDefault: true, interactive: true, ask })).toBe('existing'); expect(prompts).toBe(4);
     const explicit = join(home, 'other.json');
-    expect(await ensureHostConfig({ path: explicit, isDefault: false, interactive: true, ask })).toBe('missing'); expect(prompts).toBe(3);
+    expect(await ensureHostConfig({ path: explicit, isDefault: false, interactive: true, ask })).toBe('missing'); expect(prompts).toBe(4);
     await rm(path);
-    expect(await ensureHostConfig({ path, isDefault: true, interactive: false, ask })).toBe('missing'); expect(prompts).toBe(3);
+    expect(await ensureHostConfig({ path, isDefault: true, interactive: false, ask })).toBe('missing'); expect(prompts).toBe(4);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -39,13 +39,14 @@ test('each answer is validated in place and re-asked with a reason instead of fa
   const root = await mkdtemp(join(tmpdir(), 'axbridge-host-reask-'));
   try {
     const home = await privateDirectory(join(root, '.axbridge'), true), path = join(home, 'host.json');
-    const script = ['', 'http://axbridge.axsdk.ai', 'https://axbridge.axsdk.ai/', 'Bad Name', 'axcanvas', 'nope', 'owner@axbridge.invalid'];
+    const script = ['', 'http://axbridge.axsdk.ai', 'https://axbridge.axsdk.ai/', 'Bad Name', 'axcanvas', 'nope', 'owner@axbridge.invalid', 'https://agxbridge.ai', ''];
     const asked: string[] = [];
     const ask = async (label: string) => { asked.push(label); return script.shift()!; };
     expect(await ensureHostConfig({ path, isDefault: true, interactive: true, ask })).toBe('created');
     expect(asked.filter(l => l.includes('Public HTTPS origin')).length).toBe(3);
     expect(asked.filter(l => l.includes('Bridge names')).length).toBe(2);
     expect(asked.filter(l => l.includes('Owner sign-in email')).length).toBe(2);
+    expect(asked.filter(l => l.includes('App UI zone')).length).toBe(2);
     expect(asked.some(l => /HTTPS/.test(l) && /again|invalid/i.test(l))).toBe(true);
     const written = JSON.parse(await readFile(path, 'utf8'));
     expect(written.publicOrigin).toBe('https://axbridge.axsdk.ai'); expect(written.ownerBridgeIds).toEqual(['axcanvas']);

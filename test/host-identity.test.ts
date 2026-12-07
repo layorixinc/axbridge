@@ -72,3 +72,44 @@ test('real owner login creates only reviewed bridge grants and logout stops new 
     response = await tokenRequest({ cookie, origin: publicOrigin }); expect(response.status).toBe(401); await response.body?.cancel();
   } finally { for (const close of cleanup.reverse()) await close(); await rm(root, { recursive: true, force: true }); }
 }, 45000);
+
+test('the app entry route sends anonymous browsers to login with a bounded return path, refuses foreign hosts, and hands an admitted session a one-time grant on the app host', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'axbridge-host-app-entry-'));
+  const cleanup: Array<() => unknown | Promise<unknown>> = [];
+  try {
+    const vault = await createVault({ directory: join(root, 'vault'), passphrase: crypto.randomUUID() }); cleanup.push(() => vault.close());
+    const port = await freePort(), publicOrigin = `http://127.0.0.1:${port}`;
+    const config = LaunchConfigSchema.parse({ role: 'host', stateDirectory: root, development: true, publicOrigin, listenPort: port, controlPort: await freePort(), forwardPorts: [await freePort(), await freePort(), await freePort()],
+      limits: { maxConcurrent: 4, maxBodyBytes: 65536, maxDurationMs: 30000 }, ownerBridgeIds: ['alpha'], identity: { ownerEmail: 'owner@axbridge.invalid' }, appHostSuffix: 'agxbridge.test' });
+    if (config.role !== 'host') throw new Error('Wrong fixture role');
+    const password = crypto.randomUUID();
+    const host = await openHostIdentity(config, root, vault, true, password); cleanup.push(() => host.identity.close());
+    const catalog = openCredentialStore(join(root, 'credentials.sqlite'), { keyIssuer: publicOrigin + '/keys' }); cleanup.push(() => catalog.close());
+    const authority = createCredentialAuthority({ store: catalog, trust: host.trust, jwksFetch: host.jwksFetch, allowLoopbackHttp: true, ownerBridges: () => ['alpha'], keyIssuer: publicOrigin + '/keys' }); cleanup.push(() => authority.close());
+    const policy = await createHostTokenPolicy(host.identity, authority, catalog, memoryCatalog('owner', config.ownerBridgeIds));
+    const grants: Array<{ appHost: string; subject: string | null }> = [];
+    const server = startHostIdentityServer({ publicOrigin, identity: host.identity, policy, ready: () => true,
+      appAccess: { suffix: 'agxbridge.test', async grant(headers, appHost) { const subject = await host.identity.sessionSubject(headers); grants.push({ appHost, subject }); return !subject ? 'anonymous' : appHost.startsWith('alpha.') ? { grant: 'g-' + grants.length } : 'forbidden'; } } });
+    cleanup.push(() => server.close());
+    const listener = await startHostListener({ publicOrigin, port, identity: server.url, appHostSuffix: 'agxbridge.test' }); cleanup.push(() => listener.close());
+    const entry = (query: string, headers: Record<string, string> = {}) => fetch(publicOrigin + '/auth/app' + query, { headers, redirect: 'manual' });
+    let response = await entry('?host=alpha.agxbridge.test&next=%2F%23abc');
+    expect(response.status).toBe(303); expect(response.headers.get('location')).toBe(publicOrigin + '/auth/login?return_to=' + encodeURIComponent('/auth/app?host=alpha.agxbridge.test&next=%2F%23abc')); await response.body?.cancel();
+    for (const bad of ['?host=www.agxbridge.test&next=%2F', '?host=alpha.other.test&next=%2F', '?host=alpha.agxbridge.test&next=https%3A%2F%2Fevil.test', '?host=alpha.agxbridge.test&next=%2F&extra=1']) {
+      response = await entry(bad); expect(response.status).toBe(400); await response.body?.cancel();
+    }
+    const login = await fetch(publicOrigin + '/auth/login?return_to=' + encodeURIComponent('/auth/app?host=alpha.agxbridge.test&next=%2F'));
+    expect(login.status).toBe(200); expect(await login.text()).toContain('name="return_to"');
+    const rejectedReturn = await fetch(publicOrigin + '/auth/login?return_to=' + encodeURIComponent('https://evil.test/')); expect(rejectedReturn.status).toBe(400); await rejectedReturn.body?.cancel();
+    const authenticated = await fetch(publicOrigin + '/auth/sign-in/email', { method: 'POST', headers: { origin: publicOrigin, 'content-type': 'application/json' }, body: JSON.stringify({ email: config.identity.ownerEmail, password }) });
+    expect(authenticated.ok).toBe(true); await authenticated.body?.cancel();
+    const cookie = authenticated.headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
+    response = await entry('?host=alpha.agxbridge.test&next=%2F%3Fx%3D1', { cookie });
+    expect(response.status).toBe(303); expect(response.headers.get('location')).toBe('https://alpha.agxbridge.test/_axbridge/session?grant=g-2&next=%2F%3Fx%3D1'); await response.body?.cancel();
+    response = await entry('?host=beta.agxbridge.test&next=%2F', { cookie }); expect(response.status).toBe(403); await response.body?.cancel();
+    expect(grants.map(g => g.subject !== null)).toEqual([false, true, true]);
+    // The public listener forwards app hostnames only when an app route is active, and never to the identity component.
+    const appHostRequest = await fetch(publicOrigin + '/', { headers: { host: 'alpha.agxbridge.test' }, redirect: 'manual' }); expect(appHostRequest.status).toBe(503); await appHostRequest.body?.cancel();
+    const foreign = await fetch(publicOrigin + '/', { headers: { host: 'alpha.other.test' }, redirect: 'manual' }); expect(foreign.status).toBe(403); await foreign.body?.cancel();
+  } finally { for (const close of cleanup.reverse()) await close(); await rm(root, { recursive: true, force: true }); }
+}, 45000);

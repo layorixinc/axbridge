@@ -1,7 +1,7 @@
 import * as z from 'zod/v4';
 import { isAbsolute, dirname, resolve } from 'node:path';
 import { isLocalEndpoint } from './endpoints';
-import { isBridgeId } from '../bridge/model';
+import { bridgeIdFromAppHost, isAppHostSuffix, isBridgeId } from '../bridge/model';
 import { RouteLimitsSchema } from './host';
 import { privateDirectory, privatePaths, readPrivate } from '../secrets/vault-files';
 
@@ -17,6 +17,8 @@ const host = z.object({ ...base, role: z.literal('host'), publicOrigin: endpoint
   /** Legacy seed: names listed here are created as owner bridges on start if absent (idempotent). Bridges are managed in the owner console. */
   ownerBridgeIds: z.array(z.string().refine(isBridgeId)).max(128).default([]),
   maxBridges: z.number().int().min(1).max(1024).default(32),
+  /** Zone whose <bridge>.<suffix> hostnames serve each published app's own web UI (routed to listenPort); absent means MCP only. */
+  appHostSuffix: z.string().max(253).refine(isAppHostSuffix).optional(),
   identity: z.object({ ownerEmail: z.email().max(254).toLowerCase(), connectorTtlSeconds: z.number().int().min(15).max(600).default(120),
     agentTtlSeconds: z.number().int().min(15).max(600).default(600) }).strict(),
 }).strict();
@@ -25,6 +27,7 @@ export const HostLaunchConfigSchema = host.superRefine((value, ctx) => {
   if (!safeUrl(value.publicOrigin, value.development, true)) ctx.addIssue({ code: 'custom', message: 'Explicit HTTPS public origin required' });
   if (new Set([value.listenPort, value.controlPort, ...value.forwardPorts]).size !== value.forwardPorts.length + 2
       || new Set(value.ownerBridgeIds).size !== value.ownerBridgeIds.length) ctx.addIssue({ code: 'custom', message: 'Host ports and owner scope must be unique' });
+  if (value.appHostSuffix && safeUrl(value.publicOrigin, value.development, true) && bridgeIdFromAppHost(new URL(value.publicOrigin).host, value.appHostSuffix)) ctx.addIssue({ code: 'custom', message: 'The public origin must not be an app hostname' });
 });
 const connector = z.object({ ...base, role: z.literal('connector'), hostOrigin: endpoint, tunnelOrigin: endpoint, issuer: endpoint,
   localEndpoint: z.string().max(4096).refine(isLocalEndpoint), renewalLeadMs: z.number().int().min(1000).max(60_000).default(30_000),

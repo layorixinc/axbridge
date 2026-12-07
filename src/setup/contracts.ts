@@ -9,6 +9,8 @@ export interface SetupProfile {
   hostOrigin?: string;
   tunnelOrigin?: string;
   endpoint?: string;
+  /** Approved loopback origin of the app's own web UI, when the operator chose to expose it through the bridge's app hostname. */
+  appOrigin?: string;
   revision: number | null;
   publication?: Publication;
   status: 'locked' | 'stopped' | 'connecting' | 'registered' | 'ready' | 'reconnecting' | 'renewing' | 'failed';
@@ -26,7 +28,7 @@ export interface SetupBackend {
   /** Import a local server's tool manifest as an all-disabled HTTP publication. */
   manifest(input: { url: string; consent: boolean }, signal: AbortSignal): Promise<Publication>;
   create(input: { displayName: string; hostOrigin: string; tunnelOrigin: string; publication: Publication; passphrase: string;
-    confirmPassphrase: string; enrollmentToken: string; upstreamBearerToken?: string; consent: boolean }, signal: AbortSignal): Promise<SetupProfile>;
+    confirmPassphrase: string; enrollmentToken: string; upstreamBearerToken?: string; consent: boolean; appOrigin?: string; appConsent?: boolean }, signal: AbortSignal): Promise<SetupProfile>;
   unlock(input: { id: string; passphrase: string }, signal: AbortSignal): Promise<SetupProfile>;
   update(input: { id: string; expectedRevision: number; publication: Publication; upstreamBearerToken?: string;
     replaceUpstreamSecret: boolean; consent: boolean }, signal: AbortSignal): Promise<SetupProfile>;

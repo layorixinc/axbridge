@@ -1,4 +1,6 @@
 import { join } from 'node:path';
+import { bridgeIdFromAppHost } from '../bridge/model';
+import { APP_SESSION_PATH, isLocalNext } from '../gateway/app';
 import * as z from 'zod/v4';
 import type { HostLaunchConfig } from '../config/launch';
 import type { SecretStore } from '../secrets/store';
@@ -184,6 +186,8 @@ export async function createHostTokenPolicy(identity: OwnerPolicyIdentity, autho
 export function startHostIdentityServer(options: {
   publicOrigin: string; identity: Identity; policy: Awaited<ReturnType<typeof createHostTokenPolicy>>; ready: () => boolean;
   management?: () => OwnerManagement | undefined;
+  /** Present when the host serves app hostnames: decides admission for the signed-in account and mints the one-time grant. */
+  appAccess?: { suffix: string; grant(headers: Headers, appHost: string): Promise<'anonymous' | 'forbidden' | { grant: string }> };
 }) {
   const expectedHost = new URL(options.publicOrigin).host; let active = 0;
   const json = (value: unknown, status = 200) => Response.json(value, { status,
@@ -198,7 +202,7 @@ export function startHostIdentityServer(options: {
         // Clients that skip resource metadata omit the resource indicator (observed: Claude custom connectors). The host has exactly one hosted resource, so default to it; an explicit resource is still validated as before.
         if (request.method === 'GET' && path === '/auth/oauth2/authorize' && !url.searchParams.has('resource')) url.searchParams.set('resource', options.policy.resources[0]!);
         const canonical = new Request(options.publicOrigin + path + url.search, request);
-        const queryPaths = ['/auth/oauth2/authorize', '/auth/login', '/auth/consent', '/authorize'];
+        const queryPaths = ['/auth/oauth2/authorize', '/auth/login', '/auth/consent', '/auth/app', '/authorize'];
         if (url.search && !queryPaths.includes(path)) return json({ code: 'query_credentials_not_supported' }, 400);
         if (['access_token', 'refresh_token', 'client_secret', 'password', 'code_verifier'].some(key => url.searchParams.has(key)))
           return json({ code: 'query_credentials_not_supported' }, 400);
@@ -217,8 +221,20 @@ export function startHostIdentityServer(options: {
           return await management(canonical);
         }
         if (request.method === 'GET' && path === '/auth/login') {
+          const returnTo = url.searchParams.get('return_to');
+          if (returnTo !== null) return url.searchParams.size === 1 && /^\/auth\/app\?[^#\s]{0,2200}$/.test(returnTo) ? authHtml(loginPage('', returnTo)) : json({ code: 'invalid_return' }, 400);
           const query = hostedAuthorizationQuery(url.searchParams);
           return query === null ? json({ code: 'invalid_authorization' }, 400) : authHtml(loginPage(query));
+        }
+        if (request.method === 'GET' && path === '/auth/app') {
+          // Browser entry to a published app's own UI: the signed-in account is admitted (owner or member) and sent to the app host with a one-time grant.
+          const appHost = url.searchParams.get('host') ?? '', next = url.searchParams.get('next') ?? '/';
+          if (!options.appAccess || url.searchParams.size > 2 || !bridgeIdFromAppHost(appHost, options.appAccess.suffix) || !isLocalNext(next)) return json({ code: 'invalid_app_request' }, 400);
+          if (!options.ready()) return json({ code: 'host_starting' }, 503);
+          const outcome = await options.appAccess.grant(request.headers, appHost);
+          if (outcome === 'anonymous') return Response.redirect(options.publicOrigin + '/auth/login?return_to=' + encodeURIComponent('/auth/app?host=' + encodeURIComponent(appHost) + '&next=' + encodeURIComponent(next)), 303);
+          if (outcome === 'forbidden') return json({ code: 'not_admitted' }, 403);
+          return Response.redirect('https://' + appHost + APP_SESSION_PATH + '?grant=' + encodeURIComponent(outcome.grant) + '&next=' + encodeURIComponent(next), 303);
         }
         if (request.method === 'GET' && path === '/auth/consent') {
           if (!options.ready()) return json({ code: 'host_starting' }, 503);

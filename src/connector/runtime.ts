@@ -10,6 +10,7 @@ import { privateDirectory, writePrivate } from '../secrets/vault-files';
 import { BindingAssignmentSchema, ConnectorCredentialSchema } from '../wire/contracts';
 import { ConnectorConfigSchema } from '../config/connector';
 import { createBridgeProxy } from '../transport/bridge-proxy';
+import { createAppRelay } from './app-relay';
 import { frpProxyName } from '../tunnel/admission';
 import { probeProof, until } from '../tunnel/native-http';
 import { ConnectorFailure, connectorFailure, connectorJson, fetchConnector, type ConnectorFailurePhase } from './failure';
@@ -20,6 +21,8 @@ export interface NativeConnectorOptions {
   controlOrigin: string; tunnelOrigin: string; allowLoopbackHttp?: boolean; signal: AbortSignal;
   /** Composition-owned reviewed adapter; never a wire destination or persisted consent replacement. */
   publication?: { endpoint: string; authorization: string };
+  /** Operator-approved loopback origin of the app's own web UI, reached only by host requests marked as app routes. */
+  app?: { origin: string };
 }
 function origin(value: string, allow: boolean) {
   const url = new URL(value);
@@ -61,6 +64,7 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
       ...(typeof request.headers['x-axbridge-principal'] === 'string' ? { principalId: request.headers['x-axbridge-principal'] } : {}) }),
     ...(options.publication ? { upstreamAuthorization: options.publication.authorization } : {}),
   });
+  const appRelay = options.app ? createAppRelay({ origin: options.app.origin }) : undefined;
   const authorized = (value: string | undefined) => {
     const expected = Buffer.from(`Bearer ${ticket.secret}`), actual = Buffer.from(value ?? '');
     return expected.length === actual.length && timingSafeEqual(expected, actual);
@@ -69,6 +73,10 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
     if (lifetime.signal.aborted || !authorized(request.headers.authorization)) { response.writeHead(403); response.end(); return; }
     const match = /^\/axbridge-probe\/([a-f0-9-]{36})$/.exec(request.url ?? '');
     if (match && request.method === 'GET') { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify({ proof: probeProof(ticket.secret, match[1]!) })); return; }
+    if (request.headers['x-axbridge-route'] === 'app') {
+      if (!appRelay) { response.writeHead(404); response.end(); return; }
+      void appRelay.handle(request, response).catch(() => response.destroy()); return;
+    }
     request.headers.host = new URL(configuration.hostOrigin).host;
     void relay.handle(request, response).catch(() => response.destroy());
   });
@@ -84,7 +92,7 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
         const until = performance.now() + drainMs;
         while (relay.activeRequests > 0 && performance.now() < until && !options.signal.aborted && !lifetime.signal.aborted) await Bun.sleep(250);
       }
-      lifetime.abort(); relay.unpublish(); clearInterval(monitor); clearTimeout(expiry);
+      lifetime.abort(); relay.unpublish(); appRelay?.close(); clearInterval(monitor); clearTimeout(expiry);
       options.signal.removeEventListener('abort', aborted);
       await native?.stop(graceMs);
       server.closeAllConnections();

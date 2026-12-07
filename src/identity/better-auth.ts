@@ -232,6 +232,8 @@ export async function openBetterAuthIdentity(input: BetterAuthIdentityOptions) {
       get hostedClients(): readonly HostedClientInfo[] { return [...hostedClients.values()]; },
       hostedResources: Object.freeze([...options.hostedResources]),
       isOwnerSession: (headers: Headers) => owned(async () => (await auth.api.getSession({ headers }))?.user.id === ownerId),
+      /** Framework subject of any signed-in account (owner or member), or null. Admission to a bridge is decided by the caller. */
+      sessionSubject: (headers: Headers) => owned(async () => (await auth.api.getSession({ headers }))?.user.id ?? null),
       /** Owner-only member creation; public sign-up stays disabled. Returns the framework subject, never a session. */
       createMember: (headers: Headers, member: { email: string; password: string }) => owned(async () => {
         if ((await auth.api.getSession({ headers }))?.user.id !== ownerId) return null;

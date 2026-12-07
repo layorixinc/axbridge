@@ -31,7 +31,7 @@ export async function createSetupBackend(options: { directory: string; signal: A
   const entry = (await repository.list()).find(item => item.id === id); if (!entry) throw new SetupError(404, 'profile_not_found');
   const h = unlocked.get(id), record = h ? await h.load() : undefined;
   return { id, displayName: entry.metadata?.displayName ?? 'Incomplete profile', hostOrigin: entry.metadata?.hostOrigin,
-   tunnelOrigin: entry.metadata?.tunnelOrigin, endpoint: entry.metadata?.endpoint, revision: record?.revision ?? null,
+   tunnelOrigin: entry.metadata?.tunnelOrigin, endpoint: entry.metadata?.endpoint, ...(entry.metadata?.appOrigin ? { appOrigin: entry.metadata.appOrigin } : {}), revision: record?.revision ?? null,
    ...(record ? { publication: record.publication } : {}), status: h ? 'stopped' : 'locked', ...(entry.code ? { code: entry.code } : {}), ...states.get(id) };
  }
  async function stop(id: string) {
@@ -72,11 +72,14 @@ export async function createSetupBackend(options: { directory: string; signal: A
   create: (input, signal) => locked(async () => {
    if (!input.consent || input.passphrase !== input.confirmPassphrase) throw new SetupError(400, 'invalid_consent_or_passphrase');
    if (!options.allowLoopbackHttp && [input.hostOrigin, input.tunnelOrigin].some(value => !value.startsWith('https://'))) throw new SetupError(400, 'https_required');
-   const h = await repository.create({ displayName: input.displayName, hostOrigin: input.hostOrigin, tunnelOrigin: input.tunnelOrigin, endpoint: input.publication.endpoint }, input.passphrase, input.publication, input.upstreamBearerToken);
+   if (input.appOrigin !== undefined && (!input.appConsent || new URL(input.appOrigin).origin !== new URL(input.publication.endpoint).origin)) throw new SetupError(400, 'app_origin_consent_required');
+   const h = await repository.create({ displayName: input.displayName, hostOrigin: input.hostOrigin, tunnelOrigin: input.tunnelOrigin, endpoint: input.publication.endpoint, ...(input.appOrigin ? { appOrigin: input.appOrigin } : {}) }, input.passphrase, input.publication, input.upstreamBearerToken);
    unlocked.set(h.metadata.id, h); const store = createConnectorStore(h.vault, 'connector');
    try { await enrollConnector({ store, hostOrigin: input.hostOrigin, enrollmentToken: input.enrollmentToken, approvedEndpoint: input.publication.endpoint, signal, allowLoopbackHttp: options.allowLoopbackHttp });
     states.set(h.metadata.id, { status: 'registered' });
-   } catch (e) { states.set(h.metadata.id, { status: 'failed', code: e instanceof ConnectorEnrollmentError ? 'enrollment_cleanup_' + e.remoteCleanup : 'enrollment_failed_inspect_host' }); }
+   } catch (e) { states.set(h.metadata.id, { status: 'failed', code: e instanceof ConnectorEnrollmentError ? 'enrollment_cleanup_' + e.remoteCleanup : 'enrollment_failed_inspect_host',
+     // Bounded reason only (error class and message head); never the token, passphrase or response bodies.
+     reason: (e instanceof Error ? e.message : 'unknown').slice(0, 120) }); }
    finally { await store.close(); } return profile(h.metadata.id);
   }),
   unlock: (input) => locked(async () => { if (unlocked.has(input.id)) throw new SetupError(409, 'profile_unlocked');
@@ -103,7 +106,8 @@ export async function createSetupBackend(options: { directory: string; signal: A
       await runConnectorRecovery({ signal, renewalLeadMs: options.renewalLeadMs ?? 30000,
        renew: () => renewConnector({ store, signal, allowLoopbackHttp: options.allowLoopbackHttp }),
        connect: () => connectNativeConnector({ store, assets, supervisor: createProcessSupervisor(), directory: owned,
-        controlOrigin: h.metadata.hostOrigin, tunnelOrigin: h.metadata.tunnelOrigin, allowLoopbackHttp: options.allowLoopbackHttp, signal, publication }),
+        controlOrigin: h.metadata.hostOrigin, tunnelOrigin: h.metadata.tunnelOrigin, allowLoopbackHttp: options.allowLoopbackHttp, signal, publication,
+        ...(h.metadata.appOrigin ? { app: { origin: h.metadata.appOrigin } } : {}) }),
        report(event, fields) {
         const status = event === 'ready' ? 'ready' : event === 'renewing' ? 'renewing' : event === 'reconnecting' ? 'reconnecting' : event === 'connection_failed' ? 'failed' : 'connecting';
         states.set(input.id, { status, ...(typeof fields.generation === 'number' ? { generation: fields.generation } : {}),
