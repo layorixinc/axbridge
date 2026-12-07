@@ -8,13 +8,13 @@ Run this on the PC where the app runs. It can be the host PC or a different Wind
 
 ## Open the wizard
 
-```powershell
+```sh
 bunx @layorixinc/axbridge setup
 ```
 
 The command writes a private, one-use bootstrap file and opens it in your browser; click **Open private setup**. The wizard talks only to the local setup process. Closing the browser tab does not stop anything; stopping the process (`q` + Enter or Ctrl+C) stops every running connector and locks the vaults.
 
-Profiles are stored under `%USERPROFILE%\.axbridge\setup`. `--directory <path>` chooses another private root; `--no-open` leaves the launcher file for you to open manually.
+Profiles are stored under `~/.axbridge/setup` (`%USERPROFILE%\.axbridge\setup` on Windows). If frp is not installed yet, the terminal first asks for consent to download it. `--directory <path>` chooses another private root; `--no-open` leaves the launcher file for you to open manually.
 
 ## Before you start
 

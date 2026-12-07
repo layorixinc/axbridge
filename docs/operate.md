@@ -62,10 +62,11 @@ When a profile shows `failed · control_rejected`, pair the setup line (which ph
 
 ## Where things are
 
-| Item | Path (Windows) |
+| Item | Path (`~` is `%USERPROFILE%` on Windows, `$HOME` elsewhere) |
 |---|---|
-| Host configuration | `%USERPROFILE%\.axbridge\host.json` |
-| Host state, vault, service log | `%USERPROFILE%\.axbridge\host-state\` |
-| Connector profiles | `%USERPROFILE%\.axbridge\setup\` |
+| Host configuration | `~/.axbridge/host.json` |
+| Host state, vault, service log | `~/.axbridge/host-state/` |
+| Connector profiles | `~/.axbridge/setup/` |
+| Downloaded frp engines and their LICENSE | `~/.axbridge/native/frp-0.72.0/` (delete it to be asked again) |
 
 All vaults are encrypted with the passphrase you chose. There is no recovery if it is lost; re-initialize instead.

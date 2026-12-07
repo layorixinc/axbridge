@@ -8,8 +8,11 @@ Honest boundaries as of the current build. Items marked *not verified* may work 
 
 ## Platform
 
-- Windows 10+ x64 only for the packaged executable. The host service uses Task Scheduler; the connector wizard uses the Windows console for hidden prompts.
-- macOS/Linux: *not verified*. Source runs under Bun but no acceptance has been done.
+- Runs with `bunx @layorixinc/axbridge` under Bun 1.4.2+ on Windows 10+, Linux (x64/arm64) and macOS (x64/arm64); frp is downloaded with consent for those five targets only.
+- Windows carried the full public and hosted-client acceptance. Linux (Ubuntu x64): package install, consent download, `host --init`, a loopback `host` run and `setup` verified; the public path from a Linux host is *not verified*.
+- macOS: *not verified* (the test machine had no disk space left).
+- Unattended service mode (`--protect-unlock`, `--install-service`) is Windows-only (Task Scheduler + DPAPI). On Linux/macOS run the host in a terminal or under your own supervisor; there is no systemd/launchd integration yet.
+- The npm package is not published yet; until then install from a packed tarball (`bun install -g <tgz>`).
 - Sleep/hibernate of the host PC, power loss, and clean reinstall on a fresh OS: *not verified*.
 
 ## Availability

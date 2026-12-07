@@ -25,11 +25,11 @@ Open a terminal (PowerShell on Windows, any shell on Linux/macOS):
 bunx @layorixinc/axbridge host --init
 ```
 
-Answer three questions (public origin, first bridge name, owner email), then type a **vault passphrase** (twice) and the **owner password**. Nothing is echoed.
+Answer three questions (public origin, first bridge name, owner email). On the first run the terminal then shows the frp download (URL, pinned SHA-256, destination `~/.axbridge/native/frp-0.72.0`) and asks `Download now? [y/N]` – answer `y`. Finally type a **vault passphrase** (twice) and the **owner password**; secrets are not echoed.
 
 ![host --init prompts](images/term-host-init.png)
 
-This writes `%USERPROFILE%\.axbridge\host.json` with defaults (listen 18080, control 17000, 30 forward ports from 17001) and creates the encrypted state. `--init` refuses to run twice.
+This writes `~/.axbridge/host.json` (`%USERPROFILE%\.axbridge\host.json` on Windows) with defaults (listen 18080, control 17000, 30 forward ports from 17001) and creates the encrypted state. `--init` refuses to run twice.
 
 ## 2. Run the host
 
@@ -37,7 +37,7 @@ This writes `%USERPROFILE%\.axbridge\host.json` with defaults (listen 18080, con
 bunx @layorixinc/axbridge host
 ```
 
-Enter the vault passphrase. The host prints one JSON line per event; `listening` means the public origin is served. Keep this window open (or install it as a Scheduled Task; see [Operate](operate)).
+Enter the vault passphrase. The host prints one JSON line per event; `listening` means the public origin is served. Keep this window open (on Windows you can install it as a Scheduled Task instead; see [Operate](operate)).
 
 ![host running](images/term-host-run.png)
 

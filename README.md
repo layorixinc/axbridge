@@ -90,7 +90,7 @@ Requires Bun 1.4.2+ (Windows PowerShell/.NET on Windows). No Java, external iden
 
 ```sh
 bun run start --help
-bun run start host --init                    # default %USERPROFILE%\.axbridge\host.json
+bun run start host --init                    # default ~/.axbridge/host.json
 bun run start host
 bun run start connector --init
 bun run start connector --config D:/elsewhere/connector.json
@@ -180,7 +180,7 @@ The component:
 - Closes upstream requests/responses on cancellation, deadlines and authority-owned revocation. Unpublish stops active access as well as admission. Ending a stream does not manufacture a tool success/error or undo a committed write.
 - Keeps concurrency and request duration bounded. Oversized known bodies are rejected before forwarding; oversized streaming uploads are terminated when detected. The application remains responsible for transactional side effects.
 
-The gateway authorizes the owner principal, credential use/capability/bridge scope and current binding revision/generation before forwarding. Binding invalidation terminates current exchanges. Loopback port availability is not binding ownership. `src/main.ts` now provides a Windows/Bun development dispatcher; this is not a packaged shipping executable.
+The gateway authorizes the owner principal, credential use/capability/bridge scope and current binding revision/generation before forwarding. Binding invalidation terminates current exchanges. Loopback port availability is not binding ownership. `src/main.ts` is the package entry (`bin`) that `bunx` runs on Windows, Linux and macOS.
 
 `src/storage/host-store.ts` implements filesystem-only host metadata with atomic revision checks, immutable ownership and close/reopen behavior. Schema v2 adds the publication command journal in the same database and migrates v1 without replacing bridge records. It refuses unrelated/unsupported/corrupt databases. Low-level `bridges.save` alone does not terminate active bindings: live management must use the publication service.
 
@@ -353,16 +353,11 @@ Run the real isolated Windows native/MCP scenario with verified frp binaries:
 bun scripts/verify-better-auth.ts --frp-dir /absolute/path/to/frp_0.72.0_release
 ```
 
-The standalone smoke proof uses a build-time bundle of the authoritative KDF worker; no runtime-supplied code, credentials, disk-source fallback or external Bun/Node/Java process is used by that executable:
-
-```sh
-bun scripts/build-identity-proof.ts --outfile /absolute/path/to/identity-proof.exe
-/absolute/path/to/identity-proof.exe --identity-only
-```
+The historical compiled identity-only smoke executable (`build-identity-proof.ts`) was removed with the standalone distribution; the KDF worker now always loads from the package source.
 
 **Composition status:** `bun run start host` embeds this component and its connector adapter. One public HTTP origin serves auth metadata/sign-in, owner login/consent/client controls, management, enrollment, bindings and MCP. Only auth routes are available while startup is incomplete; application routes activate atomically after native readiness. The separate frp connector ingress is unchanged. Actual public HTTPS/WSS and second-Windows-PC MCP acceptance passed with temporary state. See the hosted OAuth section below for historical failures and subsequent successful actual-client read/write proof; persistent production operation, full management UI and shipping packaging remain separate gates.
 
-Historical component-checkpoint checks: 40 tests passed, one case skipped, 222 assertions, and type checking passed. The real native/MCP scenario and compiled identity-only executable both exited successfully and removed temporary state. The subsequent host integration passed 20 affected tests/129 assertions and type checking plus the independent-process CLI scenario; see [exact host evidence and limits](ARCHITECTURE.md#observed-host-integration-proof).
+Historical component-checkpoint checks: 40 tests passed, one case skipped, 222 assertions, and type checking passed. The real native/MCP scenario and the (since removed) compiled identity-only executable both exited successfully and removed temporary state. The subsequent host integration passed 20 affected tests/129 assertions and type checking plus the independent-process CLI scenario; see [exact host evidence and limits](ARCHITECTURE.md#observed-host-integration-proof).
 
 ## Owner access through the host origin
 
@@ -490,7 +485,7 @@ The browser façade keeps management bearer credentials server-side. Mutations r
 
 Repeat the isolated Windows/native browser scenario with `bun scripts/verify-owner-ui.ts --frp-dir C:/private/verified-frp-0.72.0`. The first private stdin line is JSON containing `passphrase`, `ownerPassword` and `connectorPassphrase`. The fixture reports its ephemeral origin and synthetic owner email; sign in through the real page. To connect its disposable loopback MCP server, send `{"command":"connect","enrollmentToken":"<token from the page>"}` through that same private stdin pipe. Send `q` to stop owned roles and remove temporary state. Never put these secrets in command arguments or logs. No Cloudflare route, real application or external account is involved.
 
-Observed evidence: [local owner console acceptance](ARCHITECTURE.md#observed-owner-bridge-management-proof) and [public owner UI with a second PC](ARCHITECTURE.md#observed-public-owner-ui-and-second-pc-proof). Persistent deployment, arbitrary bridge provisioning, multi-user authorization and packaged distribution are not claimed.
+Observed evidence: [local owner console acceptance](ARCHITECTURE.md#observed-owner-bridge-management-proof) and [public owner UI with a second PC](ARCHITECTURE.md#observed-public-owner-ui-and-second-pc-proof). Persistent deployment, arbitrary bridge provisioning, multi-user authorization and npm publication are not claimed.
 
 ### Public UI / approved second-PC fixture
 

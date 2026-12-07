@@ -31,3 +31,7 @@ A **bridge** is one published app. It has a name (`alpha`, `notes`, …), a publ
 | Agent access | OAuth (Claude, ChatGPT) or an owner access token | Calling a bridge's MCP tools |
 
 Secrets are never accepted on the command line or in URLs. The wizard and the host prompt for them.
+
+## What gets installed
+
+Everything runs with `bunx @layorixinc/axbridge` under [Bun](https://bun.sh) 1.4.2+ (Windows, Linux, macOS). State lives under `~/.axbridge`. The tunnel engine, [frp](https://github.com/fatedier/frp) 0.72.0, is downloaded once after you confirm a prompt that shows the exact URL and pinned SHA-256; it is verified before extraction and kept under `~/.axbridge/native`. Nothing is written outside your home directory and nothing is downloaded without that confirmation.

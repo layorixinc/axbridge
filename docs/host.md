@@ -13,27 +13,27 @@ The host is the single process that owns your public address. It runs with `bunx
 
 ## Initialize
 
-```powershell
+```sh
 bunx @layorixinc/axbridge host --init
 ```
 
-If `%USERPROFILE%\.axbridge\host.json` does not exist, the command asks for:
+If `~/.axbridge/host.json` does not exist, the command asks for:
 
 1. **Public HTTPS origin** – for example `https://axbridge.axsdk.ai` (origin only, no path).
 2. **Bridge names** – comma separated; these become the first bridges. You can add more later from the console.
 3. **Owner sign-in email**.
 
-It writes `host.json` (listen port 18080, control port 17000, a pool of forward ports from 17001, state under `~\.axbridge\host-state`), then asks for a new vault passphrase and the owner's initial password, creates the state and exits with the next step printed. `--init` refuses to run on an already initialized state; remove the state deliberately to start over.
+It writes `host.json` (listen port 18080, control port 17000, a pool of forward ports from 17001, state under `~/.axbridge/host-state`), asks once for consent to download frp if it is missing, then asks for a new vault passphrase and the owner's initial password, creates the state and exits with the next step printed. `--init` refuses to run on an already initialized state; remove the state deliberately to start over.
 
 ## Run
 
 In a terminal (prompts for the vault passphrase, serves until `q` + Enter or Ctrl+C):
 
-```powershell
+```sh
 bunx @layorixinc/axbridge host
 ```
 
-Unattended, as a Scheduled Task at your logon:
+Unattended (Windows only), as a Scheduled Task at your logon:
 
 ```powershell
 bunx @layorixinc/axbridge host --protect-unlock          # stores the passphrase machine-bound (DPAPI); interactive once
