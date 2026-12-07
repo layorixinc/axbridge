@@ -31,4 +31,4 @@ Arrows show who opens each connection. The app's PC only ever connects outward.
 
 ## Status
 
-axbridge is in development. It runs with `bunx @layorixinc/axbridge` (Bun) on Windows, Linux and macOS; the full public path was exercised on Windows and the basic host/setup lifecycle on Linux; see [Limits](limits) for what has not been verified. The source and evidence live in the [axbridge repository](https://github.com/layorixinc/axbridge); the example application is [axcanvas](https://github.com/layorixinc/axcanvas).
+axbridge is in development. It runs with `bunx @layorixinc/axbridge` (Bun) on Windows, Linux and macOS; the full public path was exercised on Windows and the basic host/setup lifecycle on Linux and macOS; see [Limits](limits) for what has not been verified. The source and evidence live in the [axbridge repository](https://github.com/layorixinc/axbridge); the example application is [axcanvas](https://github.com/layorixinc/axcanvas).

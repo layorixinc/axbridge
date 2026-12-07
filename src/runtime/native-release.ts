@@ -1,5 +1,5 @@
 import { join, basename } from 'node:path';
-import { lstat, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as z from 'zod/v4';
 import { digest } from './assets';
@@ -84,7 +84,8 @@ async function findFile(directory: string, name: string): Promise<string | null>
 /** Extracts a digest-verified archive with the tar CLI (bsdtar reads zip on Windows) and installs both engines plus the archive LICENSE privately. */
 export async function installNativeRelease(input: { directory: string; entry: NativeReleaseEntry; archive: Uint8Array }): Promise<InstalledNativeRelease> {
   if (digest(input.archive) !== input.entry.sha256) throw new Error('Native archive digest mismatch');
-  const staging = await mkdtemp(join(tmpdir(), 'axbridge-native-'));
+  // macOS tmpdir lives under a symlink (/var -> /private/var); the vault checks refuse linked paths, so stage under the resolved path.
+  const staging = await mkdtemp(join(await realpath(tmpdir()), 'axbridge-native-'));
   try {
     const archive = join(staging, input.entry.asset);
     await writePrivate(archive, input.archive);
