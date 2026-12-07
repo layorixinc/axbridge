@@ -940,3 +940,61 @@ Cross-platform runtime: hidden console input uses raw TTY mode on POSIX (backspa
 Red-first: `test/console-input.test.ts` (line editor), `test/native-release.test.ts` (pinned table, one-redirect/host/size/digest download rules, real tar install with tamper refusal, consent-gated ensure) and the now platform-generic forced-death test in `test/native-lifecycle.test.ts` failed before `src/cli/console-input.ts`, `src/runtime/native-release.ts`, `src/runtime/posix-guardian.ts` and the supervisor change existed. Two real defects surfaced only on Linux and were fixed: SQLite created databases with the process umask (0644), which the vault ownership check correctly refused — every creation site now pre-creates the file owner-only (`privateSqliteSync`) and the CLI sets umask 077; and a test fixture assumed Windows path syntax. Windows: 188 tests pass (1 skip), `tsc --noEmit` clean. Linux (ubuntu-dev, x64, Bun 1.4.5): the same suite passes (2 Windows-only skips).
 
 Live on ubuntu-dev with the packed tarball installed globally (`bun install -g <tgz>`, the same bin path `bunx` uses): `axbridge --version`; interactive `host --init` generated `host.json`, showed the consent prompt, downloaded `frp_0.72.0_linux_amd64.tar.gz` (digest `daf719b3…` verified), installed `frps`/`frpc`/`NOTICE`/`manifest.json` owner-only (`-rw-------`), created the vault and identity; a development-origin `host` run reached `listening`, served OIDC discovery (200) and the owner redirect (303), refused an unknown bridge (404) with frps running under the Bun guardian, and `q` stopped it with exit 0 and no `frps` left; `setup --no-open` reached `setup_ready` and stopped cleanly. A synthetic non-resolvable public origin made frps panic on OIDC discovery (expected: the public origin must resolve to the host), which is why the serving run used the development loopback origin. macOS (bluemoonsoft, arm64, Bun 1.4.5), after space was freed: the first run exposed a third POSIX defect, the native install staged under `tmpdir()` which on macOS is a symlinked path (`/var` -> `/private/var`) that the vault link check refuses; staging now uses the resolved temp path. With that fix the identical lifecycle passed: consent download of `frp_0.72.0_darwin_arm64.tar.gz`, owner-only install, `host --init`, loopback `host` (listening, discovery 200, owner 303, unpublished bridge 410, frps and guardian running, `q` stop exit 0, no orphan) and `setup --no-open`. A home under `/tmp` (also symlinked on macOS) is refused by design; the verification used a real home path. Not exercised: real Cloudflare/hosted clients from Linux or macOS, service mode on POSIX, npm publication. Temporary homes, downloads and the global install were removed; Bun stays installed on both hosts.
+
+## Multi-tenant design (proposal, not implemented)
+
+User direction: axbridge.axsdk.ai must serve many people, each publishing their own local apps. Today the host is owner-only: one owner account, bridges in a single catalog keyed by the owner principal, members attached to bridges by the owner, hosted OAuth tokens resolving `*` to the owner's live bridge set, and an owner console. The proposal keeps the gateway, connector, enrollment, binding, publication and hosted-OAuth machinery and changes who owns what.
+
+### Roles
+
+| Role | Who | May |
+|---|---|---|
+| Operator | The person running the host (today's owner) | Invite tenants, suspend/delete tenants and their bridges, set quotas, see metadata (names, states, counts, diagnostics) |
+| Tenant | A signed-up person | Create/publish/unpublish/delete own bridges, issue enrollment tokens, create members on own bridges, issue API keys scoped to own bridges, authorize hosted clients for own bridges |
+| Member | Created by a tenant for one of that tenant's bridges | Reach that bridge through hosted OAuth only |
+
+Invariant: an operator credential never reaches a tenant's bridge. Isolation is by ownership in the catalog and credential policy, not by hiding URLs. The operator can stop traffic (suspend, delete) but cannot call `/b/<name>/mcp` of a bridge they do not own; the operator may also be a tenant for their own bridges.
+
+### Data model changes (host store v5, credential store v6, identity)
+
+- `tenants(principal_id, email, status active|suspended, created_at, quota_bridges, invited_by)` — the identity subject is the tenant key; Better Auth stays the account store (sign-up gated by invitation, no open registration).
+- `invitations(token_hash, email|null, expires_at, used_by, created_by)` — one-use, operator-issued; redeemed at `/auth/sign-up?invite=…`.
+- `bridges.owner_id` becomes the tenant principal (today: the single owner); names stay globally unique and tombstoned; per-tenant `quota_bridges` enforced at create.
+- `bridge_members` unchanged in shape; writes require the caller to own the bridge.
+- `api_keys.owner` becomes the issuing tenant; keys may scope only to bridges that tenant owns at issue time and are re-checked against live ownership on every use.
+- Hosted grants: `bridgeIds: ['*']` means "the authenticated principal's live owned bridges", resolved per request from the catalog (already the shape used for the owner); members keep explicit lists.
+- Credential records gain `tenant_id` so revocation on suspend/delete is one indexed sweep.
+
+### Flows
+
+1. Invite: operator console → `POST /operator/invitations` → link `https://axbridge.axsdk.ai/auth/sign-up?invite=<token>` (token shown once; e-mail delivery is out of scope).
+2. Sign-up: invitee sets email+password → tenant row active → redirected to `/me` (tenant console).
+3. Tenant console `/me`: New bridge (name, quota checked), Publish/Unpublish, Issue token, Delete, Members (per bridge), API keys, hosted-client IDs for the connector dialogs. It is the current owner console reparented to the tenant principal; the operator console `/operator` lists tenants, quotas, bridge metadata and suspend/delete.
+4. Connector: unchanged (`bunx @layorixinc/axbridge setup`, token, local endpoint).
+5. Agent access: unchanged URLs `https://axbridge.axsdk.ai/b/<name>/mcp`; OAuth login is the tenant or member account; `registerHosted` resolves bridges by ownership/membership of the token subject.
+6. Suspend: new requests 403, active bindings invalidated and connector sessions denied at next heartbeat, hosted/API credentials revoked. Delete: suspend plus tombstones and credential sweep.
+
+### Routing and policy changes
+
+- `evaluateBridgeAccess`: `credential.principal.id === registration.ownerId` already expresses tenant ownership once `ownerId` is the tenant principal; add `tenant.status === active` to the check.
+- Enrollment service: issue/revoke require ownership of the bridge (today: owner-only).
+- `createHostTokenPolicy`: replace the pinned single owner subject with "the session's principal"; management grants scoped to that principal's bridges; operator operations use a separate `operator:manage` scope that grants no `bridge:access`.
+- Hosted client profiles (Claude, ChatGPT) stay shared platform clients; consent is per account.
+
+### Quotas and abuse limits
+
+Per tenant: `quota_bridges` (default 3), enrollment tokens outstanding (≤ 5), API keys (≤ 10), members per bridge (≤ 20); per bridge the existing route limits. `forwardPorts` pool and `maxBridges` remain host-wide caps; creation fails closed with the same `forward_ports_exhausted` message. Rate limits on sign-up/sign-in come from the existing identity limiter.
+
+### What stays single-host
+
+One host process, one SQLite set, one public origin, one hosted OAuth resource (`<origin>/mcp`). Horizontal scaling, billing, e-mail delivery, password reset by e-mail and public self-signup without invitation are out of scope for this design.
+
+### Slices (each: planning → design → red-first TDD → live proof)
+
+1. Tenant records, invitations and gated sign-up (identity + store migration, no UI change yet).
+2. Ownership reparenting: bridges, enrollment, members, API keys and hosted grants keyed by tenant; access policy with active-tenant check; operator credentials denied on bridge routes (regression: operator token → 403).
+3. Consoles: `/me` (tenant) and `/operator`; existing `/owner` becomes `/me` for the operator's own bridges.
+4. Suspend/delete with credential sweep and binding invalidation; quotas.
+5. Live proof: two real tenants on the public host, each publishing an isolated local app from a different PC, cross-tenant call denied, operator call denied, Claude/ChatGPT OAuth as a tenant, suspend ends access.
+
+Open decisions for the operator: invitation-only vs open sign-up; default quotas; whether the operator may read bridge diagnostics (event names only; never bodies); whether tenants may choose public bridge names freely (name squatting) or get a prefix per tenant.
