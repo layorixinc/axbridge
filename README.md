@@ -2,7 +2,7 @@
 
 **Documentation:** [User guide](https://layorixinc.github.io/axbridge/) · [Step-by-step walkthrough](https://layorixinc.github.io/axbridge/guide) · [Limits](https://layorixinc.github.io/axbridge/limits) · [Architecture and evidence](ARCHITECTURE.md) · Example app: [axcanvas](https://github.com/layorixinc/axcanvas)
 
-Publish local applications through an authenticated gateway and an outbound connector. The complete product is not implemented or deployed. The proposed npm name is not a published-package claim.
+Publish local applications through an authenticated gateway and an outbound connector. Install nothing system-wide: `bunx @layorixinc/axbridge` (Bun 1.4.2+). Development status and verified limits are below and in the docs.
 
 ## Module structure and contracts
 
@@ -487,7 +487,7 @@ The browser façade keeps management bearer credentials server-side. Mutations r
 
 Repeat the isolated Windows/native browser scenario with `bun scripts/verify-owner-ui.ts --frp-dir C:/private/verified-frp-0.72.0`. The first private stdin line is JSON containing `passphrase`, `ownerPassword` and `connectorPassphrase`. The fixture reports its ephemeral origin and synthetic owner email; sign in through the real page. To connect its disposable loopback MCP server, send `{"command":"connect","enrollmentToken":"<token from the page>"}` through that same private stdin pipe. Send `q` to stop owned roles and remove temporary state. Never put these secrets in command arguments or logs. No Cloudflare route, real application or external account is involved.
 
-Observed evidence: [local owner console acceptance](ARCHITECTURE.md#observed-owner-bridge-management-proof) and [public owner UI with a second PC](ARCHITECTURE.md#observed-public-owner-ui-and-second-pc-proof). Persistent deployment, arbitrary bridge provisioning, multi-user authorization and npm publication are not claimed.
+Observed evidence: [local owner console acceptance](ARCHITECTURE.md#observed-owner-bridge-management-proof) and [public owner UI with a second PC](ARCHITECTURE.md#observed-public-owner-ui-and-second-pc-proof). Persistent deployment, arbitrary bridge provisioning, multi-user authorization is not claimed; `@layorixinc/axbridge` 0.1.0 is published on npm.
 
 ### Public UI / approved second-PC fixture
 

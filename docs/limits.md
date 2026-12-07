@@ -12,7 +12,7 @@ Honest boundaries as of the current build. Items marked *not verified* may work 
 - Windows carried the full public and hosted-client acceptance. Linux (Ubuntu x64): package install, consent download, `host --init`, a loopback `host` run and `setup` verified; the public path from a Linux host is *not verified*.
 - macOS (arm64): package install, consent download, `host --init`, a loopback `host` run and `setup` verified; the public path from a macOS host is *not verified*.
 - Unattended service mode (`--protect-unlock`, `--install-service`) is Windows-only (Task Scheduler + DPAPI). On Linux/macOS run the host in a terminal or under your own supervisor; there is no systemd/launchd integration yet.
-- The npm package is not published yet; until then install from a packed tarball (`bun install -g <tgz>`).
+- Published: `@layorixinc/axbridge` 0.1.0 on npm (MIT); `bunx @layorixinc/axbridge --version` verified on Windows, Linux and macOS.
 - Sleep/hibernate of the host PC, power loss, and clean reinstall on a fresh OS: *not verified*.
 
 ## Availability
