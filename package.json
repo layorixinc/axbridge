@@ -40,7 +40,8 @@
   "scripts": {
     "start": "bun src/main.ts",
     "test": "bun test test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "bun run typecheck"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "2.4.0",
@@ -58,5 +59,9 @@
     "@types/oidc-provider": "9.15.0",
     "oidc-provider": "9.15.1",
     "typescript": "7.0.2"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   }
 }
