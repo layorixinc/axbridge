@@ -1,0 +1,13 @@
+---
+---
+@import "jekyll-theme-minimal";
+
+/* Wide layout: use the viewport instead of the theme's 860px column. */
+@media screen and (min-width: 961px) {
+  .wrapper { width: auto; max-width: 1680px; margin: 0 auto; padding: 0 32px; }
+  header { width: 240px; position: fixed; }
+  section { width: auto; float: none; margin-left: 290px; padding-bottom: 60px; }
+  footer { width: 240px; position: fixed; bottom: 40px; }
+  section img { max-width: 100%; height: auto; }
+  section table { display: block; overflow-x: auto; }
+}
