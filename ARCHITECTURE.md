@@ -998,3 +998,32 @@ One host process, one SQLite set, one public origin, one hosted OAuth resource (
 5. Live proof: two real tenants on the public host, each publishing an isolated local app from a different PC, cross-tenant call denied, operator call denied, Claude/ChatGPT OAuth as a tenant, suspend ends access.
 
 Open decisions for the operator: invitation-only vs open sign-up; default quotas; whether the operator may read bridge diagnostics (event names only; never bodies); whether tenants may choose public bridge names freely (name squatting) or get a prefix per tenant.
+
+## App UI through a bridge (design, not implemented)
+
+User requirement: people must open the published app's own web UI (axcanvas: write comments on nodes, draw, instruct the LLM), and ideally see it inside the Claude/ChatGPT chat. Today a bridge exposes only `/b/<name>/mcp`.
+
+### Research (2026-12-08)
+
+- In-chat UI is standardized as **MCP Apps** (SEP-1865, spec 2026-01-26, `@modelcontextprotocol/ext-apps`): a tool carries `_meta.ui.resourceUri` pointing at a `ui://` resource served by `resources/read` with `mimeType: text/html;profile=mcp-app`; the host renders it in a sandboxed iframe and the app talks to the host over postMessage JSON-RPC (`ui/initialize`, `tools/call`, `ui/message`). Resource `_meta.ui.csp` may list `connectDomains`, `resourceDomains` and **`frameDomains`** (nested iframes). Supported by Claude web/Desktop and by ChatGPT, which implements the standard and adds `window.openai` extensions (fullscreen, picture-in-picture, modals). Codex/other clients: not verified.
+- Consequences for axbridge: the publication must pass `_meta.ui` through on tools and serve `resources/read` for the upstream's `ui://` resources (today it strips unknown metadata and exposes no resources); a generic "view the app" MCP App can be an axbridge-served HTML shell that iframes the proxied app UI with `frameDomains` set to the app host.
+- A nested iframe inside a sandboxed chat iframe is a third-party context: the app host's session cookie must be `Secure; SameSite=None; Partitioned` (CHIPS; Chrome/Edge; Safari support not verified) and the first load must carry a one-time grant minted for the calling principal. Fallback: `ui/open-link` to the app host in a tab.
+
+### Path chosen: one hostname per app, not path prefixes
+
+axcanvas (and most apps) use absolute paths (`/api/...`), validate `Host`/`Origin` against an allow-list and require `publicUrl.pathname === '/'`; prefix rewriting would break them, which AGENTS.md already anticipates. Each bridge that exposes a UI therefore gets an **app hostname** the operator routes to the host's `listenPort` (Cloudflare Tunnel published route, one DNS level under the zone so Universal SSL covers it, e.g. `axcanvas.axsdk.ai` or `canvas-app.axsdk.ai`). The bridge record stores `appHost`; the gateway dispatches on the `Host` header: public origin → existing routes; a registered app host → app proxy for that bridge; anything else → 404.
+
+### Slice A: app proxy
+
+1. **Bridge record** `appHost` (nullable, globally unique, set in the owner console; validated hostname, never the public origin or connector origin).
+2. **Connector consent**: the wizard gains "Also expose this app's web UI" with the app's loopback **origin** (e.g. `http://127.0.0.1:43821`) as a second approved destination, stored in the profile and required at start (`approvedAppOrigin`). The relay forwards requests marked by the gateway header `x-axbridge-route: app` to that origin only, with `Host` rewritten to the app host, the axbridge session cookie stripped, `x-axbridge-principal` set, SSE streamed, bodies bounded; no WebSocket in this slice (axcanvas uses SSE/long-poll).
+3. **Browser authentication on the app host** (no cross-domain cookies): unauthenticated request → 302 to `https://<publicOrigin>/auth/app?host=<appHost>&next=<path>` → owner/member sign-in (existing Better Auth session) → admission check (owner of the bridge or active member) → one-time grant (60 s, bound to principal, bridge, app host) → 302 to `https://<appHost>/_axbridge/session?grant=…` → app-host cookie `__Host-axbridge_app` (HttpOnly, Secure, SameSite=Lax, bridge-scoped, 12 h, revocable through the same credential catalog as agent grants) → 302 to `next`. Revoking a member or unpublishing the bridge ends app sessions on the next request.
+4. **Policy**: `evaluateBridgeAccess` with `use: 'browser'` credentials; app routes 404 when the bridge is unpublished and 503 when no binding is ready; same per-bridge limits.
+5. The app must be told its public identity: for axcanvas `AXCANVAS_PUBLIC_URL=https://<appHost>` and `AXCANVAS_ALLOWED_HOSTS=<appHost>`; the wizard shows this hint after import of the manifest.
+6. Acceptance: real axcanvas behind `https://<appHost>` through the public host: anonymous → login redirect; owner signs in → canvas renders, SSE live updates and a comment written through the UI persist; member of another bridge → 403; unpublish → 404; revoke → next request redirects to login; MCP route unchanged.
+
+### Slice B: in-chat view (MCP Apps)
+
+1. Publication passthrough of upstream `_meta.ui` on tools and of `resources/read` for `ui://` URIs (bounded size, `text/html;profile=mcp-app` only).
+2. axbridge-provided render tool `open_app_view` on bridges with an `appHost`: returns `_meta.ui.resourceUri: ui://axbridge/<bridge>/app`; the resource is a shell page (`frameDomains: [https://<appHost>]`) that iframes `https://<appHost>/_axbridge/session?grant=<one-time grant for the calling principal>&next=/#<session>` and falls back to `ui/open-link`. The app-host cookie for this path is `SameSite=None; Secure; Partitioned`.
+3. Acceptance on real Claude web and ChatGPT: the canvas renders inline, interaction persists, revocation ends it. Safari/Firefox partitioned-cookie behaviour recorded as observed.
