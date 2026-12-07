@@ -11,6 +11,26 @@ The host is the single process that owns your public address. It runs with `bunx
 - A public HTTPS hostname that reaches this PC. The reference deployment uses Cloudflare Tunnel with two routes: the host origin (owner console and MCP) and a separate connector origin (for example `axbridge.axsdk.ai` and `connect-axbridge.axsdk.ai`) pointing at the host's listen port and control port respectively. axbridge does not configure DNS or the tunnel; keep that under your own control.
 - Bun 1.4.2 or newer; `bunx @layorixinc/axbridge` fetches the package. frp 0.72.0 is downloaded once with your consent on the first interactive start (pinned SHA-256, GitHub release host only) into `~/.axbridge/native`.
 
+## Public hostname (Cloudflare Tunnel)
+
+axbridge never touches DNS, certificates or the tunnel; you set them up once and point two hostnames at two loopback ports on the host PC:
+
+| Hostname | Points to | Serves |
+|---|---|---|
+| `axbridge.example.com` (your **public origin**) | `http://127.0.0.1:18080` (`listenPort`) | Owner console, OAuth, `/b/<name>/mcp` |
+| `connect-axbridge.example.com` (the **connector origin**) | `http://127.0.0.1:17000` (`controlPort`) | The frp control channel the connectors dial over WebSocket |
+
+The reference deployment is a Cloudflare Tunnel (free plan is enough):
+
+1. Zero Trust dashboard → **Networks → Tunnels → Create a tunnel** (Cloudflared), name it, and install `cloudflared` on the host PC with the command the dashboard shows (it registers as a service and connects outbound; no inbound port).
+2. In the tunnel's **Published application routes**, add the two hostnames above with service type **HTTP** and the loopback URLs from the table. Cloudflare creates the DNS records.
+3. Leave WebSockets enabled (the default) — the connector origin needs them. Do not enable Cloudflare Access or any other login layer in front of the public origin: axbridge does its own authentication and OAuth metadata discovery must stay reachable.
+4. Use the public origin in `host --init` exactly as `https://axbridge.example.com`; give the connector origin to people who connect (the wizard asks for both).
+
+Any other reverse proxy that terminates TLS for both hostnames, forwards to the two loopback ports and passes WebSocket upgrades (Caddy, nginx, a VPS with a reverse SSH tunnel) works the same way; the host only sees plain HTTP on loopback. Keep the two hostnames separate: the connector origin carries only the frp protocol and must not be the public origin.
+
+Both hostnames must resolve to the host **before** the first `host` run: on startup the engine fetches OpenID discovery from the public origin and fails if the name does not resolve.
+
 ## Initialize
 
 ```sh

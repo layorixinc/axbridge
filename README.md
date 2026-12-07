@@ -1,8 +1,51 @@
 # axbridge
 
-**Documentation:** [User guide](https://layorixinc.github.io/axbridge/) · [Step-by-step walkthrough](https://layorixinc.github.io/axbridge/guide) · [Limits](https://layorixinc.github.io/axbridge/limits) · [Architecture and evidence](ARCHITECTURE.md) · Example app: [axcanvas](https://github.com/layorixinc/axcanvas)
+**Publish a local web app or MCP server as an authenticated remote MCP service for Claude, ChatGPT and other agents — without opening inbound ports.**
 
-Publish local applications through an authenticated gateway and an outbound connector. Install nothing system-wide: `bunx @layorixinc/axbridge` (Bun 1.4.2+). Development status and verified limits are below and in the docs.
+[User guide](https://layorixinc.github.io/axbridge/) · [Step-by-step walkthrough with screenshots](https://layorixinc.github.io/axbridge/guide) · [Limits](https://layorixinc.github.io/axbridge/limits) · [Architecture and evidence](ARCHITECTURE.md) · npm: [`@layorixinc/axbridge`](https://www.npmjs.com/package/@layorixinc/axbridge) · Example app: [axcanvas](https://github.com/layorixinc/axcanvas)
+
+## What it does
+
+```
+Claude / ChatGPT ──HTTPS──▶ your public hostname ──Tunnel──▶ axbridge host (your PC)
+                                                                 │ authenticated WSS, opened outbound by the app's PC
+                                                                 ▼
+                                                       axbridge connector ──HTTP──▶ your app on 127.0.0.1
+```
+
+- **Host**: owns the public address, owner sign-in, OAuth 2.1 (authorization code + PKCE, resource indicators) for cloud agents, per-bridge routing. Runs on the PC that has the public hostname.
+- **Connector**: runs next to the app, opens an outbound connection to the host, forwards only the tools you explicitly enabled to one approved loopback endpoint. No port forwarding on the app's network.
+- **Bridge**: one published app, reachable at `https://<host>/b/<name>/mcp` by the owner and by members the owner creates.
+- Works with any local MCP server (Streamable HTTP), plain HTTP APIs mapped tool-by-tool, or an app that serves a small [tool manifest](https://layorixinc.github.io/axbridge/axcanvas).
+
+## Quick start
+
+Requirements: [Bun](https://bun.sh) 1.4.2+, and a public HTTPS hostname routed to the host PC (the reference setup uses [Cloudflare Tunnel](https://layorixinc.github.io/axbridge/host#public-hostname-cloudflare-tunnel); any reverse proxy with WebSocket support works).
+
+```sh
+# 1. Host PC: initialize once (asks for origin, bridge names, owner email, then passphrase and owner password)
+bunx @layorixinc/axbridge host --init
+bunx @layorixinc/axbridge host            # serve; q + Enter stops
+
+# 2. App PC (can be the same PC): guided wizard — paste the one-use token from https://<host>/owner
+bunx @layorixinc/axbridge setup
+
+# 3. Claude web / ChatGPT: add a custom connector at https://<host>/b/<name>/mcp and sign in as the owner
+```
+
+The first interactive start asks for consent before downloading the tunnel engine ([frp](https://github.com/fatedier/frp) 0.72.0, pinned SHA-256, GitHub release host only) into `~/.axbridge/native`. Everything else lives under `~/.axbridge`; nothing is installed system-wide.
+
+## Status (honest)
+
+- Verified end to end on Windows with real Cloudflare Tunnel routes, a second PC, Claude web and ChatGPT (OAuth, read and write, revocation, connector loss and recovery). Linux and macOS: package install, consent download, host and wizard lifecycle verified; the public path from those hosts is not yet.
+- Single operator: one owner account creates bridges and members. A multi-tenant service (self sign-up, per-tenant ownership) is designed but not implemented.
+- Not provided: always-on hosting, database backup, password reset by e-mail, OpenAPI import, write tools inferred from a website. Full list: [Limits](https://layorixinc.github.io/axbridge/limits).
+
+---
+
+<details>
+<summary><strong>Development history and verification evidence</strong> (long; the sections below record each slice, its proof and its limits)</summary>
+
 
 ## Module structure and contracts
 
@@ -527,3 +570,5 @@ The current Windows/Bun launcher is an operator-unlocked process, not an install
 The embedded issuer uses Better Auth's supported atomic custom rate storage over its existing SQLite `rateLimit` table. Counts now expire relative to the first accepted request in a fixed window, not the most recent request. This prevents normal short-lease renewals from accumulating a lifetime quota. Existing global/provider maxima, rule windows and 429/Retry-After responses remain enforced; counters survive reopen. Fixed windows may admit adjacent-window bursts and are not an exact sliding-window limit. This change does not install automatic restart, store unlock material or retry application writes.
 
 Observed operational acceptance: the full isolated Windows/Bun 1.4.2/frp 0.72.0 command exited 0. The twelve-minute soak passed 36 samples with zero read failures, generations 2–20 and two internal grants across expiry. A 60-second owned connector pause denied stale access and automatically recovered into generation 21. Explicit host restart unlock, persisted account/keys, terminal unpublish/revocation and cleanup passed; the application retained one write and one mutation invocation. See [exact evidence and limits](ARCHITECTURE.md#observed-real-time-operational-soak). This does not prove unattended hosting or hardware sleep recovery.
+
+</details>
