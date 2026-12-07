@@ -3,14 +3,14 @@ import { privateDirectory } from '../secrets/vault-files';
 import { spawn } from 'node:child_process';
 import type { Command } from '../cli';
 import type { HostLaunchConfig } from '../config/launch';
-import { readConsoleSecret } from '../cli/windows-input';
+import { readConsoleSecret } from '../cli/console-input';
 import { openVault } from '../secrets/vault';
 import { stateDirectory, status } from './launch-state';
 import { installService, openServiceLog, protectUnlock, readProtectedUnlock, runServiceSupervisor, uninstallService } from './service';
-import { embeddedRelease } from '../runtime/embedded-release';
 
 /** Service modes never read secrets from argv or stdin pipes: the interactive step is the only entry for a passphrase. */
 export async function runHostServiceCommand(command: Command, config: HostLaunchConfig) {
+  if (process.platform !== 'win32') throw new Error('Service modes (Task Scheduler + DPAPI) are Windows-only; run host in the foreground on this platform');
   // Task registration/removal only needs the private state path; it must work while a supervised host is running.
   const state = command.installService || command.uninstallService || command.service ? await privateDirectory(config.stateDirectory, false) : await stateDirectory(config, false);
   if (command.protectUnlock) {
@@ -21,7 +21,7 @@ export async function runHostServiceCommand(command: Command, config: HostLaunch
     status('unlock_protected', { role: 'host', scope: 'dpapi-local-machine' }); return;
   }
   if (command.installService) {
-    const executable = process.execPath, args = embeddedRelease ? ['host', '--config', command.configPath, '--service'] : [process.argv[1]!, 'host', '--config', command.configPath, '--service'];
+    const executable = process.execPath, args = [process.argv[1]!, 'host', '--config', command.configPath, '--service'];
     await readProtectedUnlock(state); // Refuse to register a task that cannot start.
     const result = await installService({ state, executable, args, mode: command.installService });
     status('service_installed', { role: 'host', name: result.name, mode: result.mode, logonType: result.logonType, runLevel: result.runLevel, state: result.state, wasRunning: String(result.wasRunning), restarted: String(result.restarted) }); return;
@@ -30,7 +30,7 @@ export async function runHostServiceCommand(command: Command, config: HostLaunch
   if (command.service) {
     // Supervisor: Task Scheduler keeps this process; it keeps the host child alive with bounded backoff.
     const log = await openServiceLog(state), controller = new AbortController();
-    const executable = process.execPath, childArgs = embeddedRelease ? ['host', '--config', command.configPath, '--service-child'] : [process.argv[1]!, 'host', '--config', command.configPath, '--service-child'];
+    const executable = process.execPath, childArgs = [process.argv[1]!, 'host', '--config', command.configPath, '--service-child'];
     let child: ReturnType<typeof spawn> | undefined;
     const stop = () => { controller.abort(); child?.kill(); };
     process.on('SIGINT', stop); process.on('SIGTERM', stop);

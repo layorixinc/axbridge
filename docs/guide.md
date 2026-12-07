@@ -12,17 +12,17 @@ Everything runs on one Windows PC here. The host (public address) and the connec
 
 | Item | Notes |
 |---|---|
-| Windows 10/11 x64 | The packaged `axbridge.exe` is Windows-only today |
-| `axbridge.exe` | Build from source with `bun run build:windows` (no public download yet); it embeds frp 0.72.0 |
+| Windows 10/11, Linux or macOS | [Bun](https://bun.sh) 1.4.2 or newer installed; the walkthrough screenshots are from Windows |
+| `bunx @layorixinc/axbridge` | Runs the published package; the first interactive start asks for consent and downloads frp 0.72.0 (digest-verified) into `~/.axbridge/native` |
 | A public HTTPS hostname routed to this PC | The reference setup uses Cloudflare Tunnel with two hostnames: `axbridge.axsdk.ai` → `127.0.0.1:18080` and `connect-axbridge.axsdk.ai` → `127.0.0.1:17000`. axbridge never changes DNS or the tunnel |
 | axcanvas running | `http://127.0.0.1:43821` in this guide; source at [github.com/layorixinc/axcanvas](https://github.com/layorixinc/axcanvas) |
 
 ## 1. Initialize the host (once)
 
-Open PowerShell in the folder that contains `axbridge.exe`:
+Open a terminal (PowerShell on Windows, any shell on Linux/macOS):
 
 ```powershell
-.\axbridge.exe host --init
+bunx @layorixinc/axbridge host --init
 ```
 
 Answer three questions (public origin, first bridge name, owner email), then type a **vault passphrase** (twice) and the **owner password**. Nothing is echoed.
@@ -34,7 +34,7 @@ This writes `%USERPROFILE%\.axbridge\host.json` with defaults (listen 18080, con
 ## 2. Run the host
 
 ```powershell
-.\axbridge.exe host
+bunx @layorixinc/axbridge host
 ```
 
 Enter the vault passphrase. The host prints one JSON line per event; `listening` means the public origin is served. Keep this window open (or install it as a Scheduled Task; see [Operate](operate)).
@@ -71,7 +71,7 @@ Click **Issue token for <name>**. Copy the one-use enrollment token; it is valid
 On the PC where axcanvas runs:
 
 ```powershell
-.\axbridge.exe setup
+bunx @layorixinc/axbridge setup
 ```
 
 ![setup running](images/term-setup.png)

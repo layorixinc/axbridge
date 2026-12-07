@@ -17,7 +17,7 @@ test('service commands are explicit and exclusive; secrets never come from argv'
     ['host', '--config', 'x', '--service', '--protect-unlock'], ['host', '--config', 'x', '--service', '--passphrase', 'private']]) expect(() => parseCommandLine(args)).toThrow();
 });
 
-test('protected unlock material round-trips only with its own entropy file and is owner-private', async () => {
+test.skipIf(process.platform !== 'win32')('protected unlock material round-trips only with its own entropy file and is owner-private', async () => {
   const root = await mkdtemp(join(tmpdir(), 'axbridge-service-unlock-'));
   try {
     const state = await privateDirectory(join(root, 'state'), true), passphrase = 'synthetic-' + crypto.randomUUID();
@@ -74,7 +74,7 @@ test('initializing an already initialized state fails with an explicit message i
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('reinstalling a running service task stops it, re-registers and reports the restart', async () => {
+test.skipIf(process.platform !== 'win32')('reinstalling a running service task stops it, re-registers and reports the restart', async () => {
   const { installService } = await import('../src/app/service');
   const calls: string[] = [];
   const result = await installService({ state: 'D:\\x\\state', executable: 'D:\\x\\axbridge.exe', args: ['host', '--service'], mode: 'logon',

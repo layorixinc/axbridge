@@ -6,10 +6,11 @@ import { createSetupBackend } from './backend';
 import { startSetupServer } from './server';
 import { readLaunchConfig, type ConnectorLaunchConfig } from '../config/launch';
 import { launchAssets } from '../app/launch-state';
-import { embeddedRelease } from '../runtime/embedded-release';
 import { privateDirectory, writePrivate } from '../secrets/vault-files';
 import { shutdownInput } from '../cli/input';
 import { defaultSetupDirectory } from '../config/home';
+import { ensureNativeRelease } from '../runtime/native-release';
+import { consentToNativeDownload } from '../cli/native-consent';
 export function parseSetupCommand(args: string[]) {
  const { values, positionals } = parseArgs({ args, strict: true, allowPositionals: true,
   options: { directory: { type: 'string' }, config: { type: 'string' }, 'no-open': { type: 'boolean' } } });
@@ -19,11 +20,9 @@ export function parseSetupCommand(args: string[]) {
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
 export async function launchSetup(args: string[]) {
  const command = parseSetupCommand(args);
- if (process.platform !== 'win32') throw new Error('Native setup currently requires Windows');
  let template: ConnectorLaunchConfig | undefined;
  if (command.config) { const config = await readLaunchConfig(command.config); if (config.role !== 'connector') throw new Error('Source setup requires connector asset configuration'); template = config; }
- if (!embeddedRelease && !template) throw new Error('Source setup requires --config with protected native assets; standalone setup needs no configuration');
- if (embeddedRelease && template) throw new Error('Standalone setup uses embedded assets only');
+ if (!template?.asset) await ensureNativeRelease({ consent: consentToNativeDownload, report: (event, fields) => process.stdout.write(JSON.stringify({ event, role: 'setup', ...fields }) + '\n') });
  const directory = resolve(command.directory ?? defaultSetupDirectory());
  try { await privateDirectory(directory, true); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; await privateDirectory(directory, false); }
  const controller = new AbortController(), dispose = shutdownInput(controller);
@@ -38,7 +37,11 @@ export async function launchSetup(args: string[]) {
   await writePrivate(file, new TextEncoder().encode('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Open axbridge setup</title><body><form method="post" action="' + escape(server.origin) + '/bootstrap"><input type="hidden" name="secret" value="' + escape(server.bootstrapSecret) + '"><button>Open private setup</button></form><script>document.querySelector("form").submit()</script></body></html>'));
   timer = setTimeout(() => { void remove().catch(() => controller.abort()); }, 60000); timer.unref();
   process.stdout.write(JSON.stringify({ event: 'setup_ready', origin: server.origin, launcherFile: file }) + '\n');
-  if (command.openBrowser) await new Promise<void>((resolve, reject) => { const child = spawn(join(process.env.SystemRoot ?? 'C:\\Windows', 'explorer.exe'), [file], { stdio: 'ignore', windowsHide: true }); child.once('spawn', resolve); child.once('error', reject); });
+  if (command.openBrowser) {
+   const opener = process.platform === 'win32' ? [join(process.env.SystemRoot ?? 'C:\\Windows', 'explorer.exe'), file] : process.platform === 'darwin' ? ['open', file] : ['xdg-open', file];
+   const opened = await new Promise<boolean>(resolve => { const child = spawn(opener[0]!, opener.slice(1), { stdio: 'ignore', windowsHide: true }); child.once('spawn', () => resolve(true)); child.once('error', () => resolve(false)); });
+   if (!opened) report('browser_open_unavailable', { launcherFile: file });
+  }
   await new Promise<void>(resolve => { if (controller.signal.aborted) resolve(); else controller.signal.addEventListener('abort', () => resolve(), { once: true }); });
  } finally { controller.abort(); clearTimeout(timer); dispose(); await server?.close(); await backend.close(); await remove(); }
 }

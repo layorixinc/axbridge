@@ -7,7 +7,7 @@ import { getMigrations } from 'better-auth/db/migration';
 import { jwt } from 'better-auth/plugins';
 import { oauthProvider, verifyOAuthQueryParams } from '@better-auth/oauth-provider';
 import type { SecretStore } from '../secrets/store';
-import { privateDirectory, privatePaths } from '../secrets/vault-files';
+import { privateDirectory, privatePaths, privateSqliteSync } from '../secrets/vault-files';
 import { isCredentialIssuer } from './records';
 import { IssuerClientSchema } from '../connector/enrollment-records';
 import { IssuerProvisionError, type ConnectorIssuer } from '../connector/issuer';
@@ -54,6 +54,7 @@ export async function openBetterAuthIdentity(input: BetterAuthIdentityOptions) {
     catch (error) { if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error; }
     if (await vault.get(settingsRef)) throw new Error('Identity vault already initialized');
   } else await privatePaths([path]);
+  if (options.initialize) privateSqliteSync(path);
   const database = new Database(path, { create: options.initialize, strict: true });
   let ownerId = '', closed = false, stage = 'configuration';
   const pending = new Set<Promise<unknown>>();

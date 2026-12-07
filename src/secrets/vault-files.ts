@@ -1,4 +1,4 @@
-import { constants } from 'node:fs';
+import { closeSync, constants, openSync } from 'node:fs';
 import { lstat, mkdir, open, realpath, rename, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
 
@@ -97,6 +97,13 @@ export async function readPrivate(path: string, maximum: number): Promise<Uint8A
   } finally { await file.close(); }
 }
 
+/** SQLite creates its file with the process umask and its journals inherit that mode; on POSIX create the (empty) database owner-only first. */
+export function privateSqliteSync(path: string) {
+  if (process.platform === 'win32') return;
+  let fd: number;
+  try { fd = openSync(path, 'wx', 0o600); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return; throw error; }
+  closeSync(fd);
+}
 export async function writePrivate(path: string, bytes: Uint8Array) {
   const file = await open(path, 'wx', 0o600);
   try {

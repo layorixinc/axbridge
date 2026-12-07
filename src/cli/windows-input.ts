@@ -43,7 +43,7 @@ public static class AxbridgeConsoleInput {
 exit 0
 `;
 /** Hidden by default (secrets). echo=true shows typed characters for non-secret answers such as an origin or email. */
-export function readConsoleSecret(label: string, signal?: AbortSignal, echo = false): Promise<string> {
+export function readWindowsConsoleSecret(label: string, signal?: AbortSignal, echo = false): Promise<string> {
   if (process.platform !== 'win32' || !process.stdin.isTTY) return Promise.reject(new Error('Windows console input required'));
   if (signal?.aborted) return Promise.reject(new Error('Console input cancelled'));
   process.stdin.pause();

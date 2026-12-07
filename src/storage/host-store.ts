@@ -1,4 +1,5 @@
 import { Database } from 'bun:sqlite';
+import { privateSqliteSync } from '../secrets/vault-files';
 import { isBridgeId, isReservedBridgeId, PORTS_PER_BRIDGE, type BridgeDefinition, type BridgeRegistration } from '../bridge/model';
 import type { BridgeSaveResult } from '../bridge/ports';
 import type { HostStore } from './contracts';
@@ -27,6 +28,7 @@ export function openHostStore(path: string, options: HostStoreOptions = DEFAULT_
   if (!path.trim() || path === ':memory:' || path.startsWith('file:')) {
     throw new TypeError('A filesystem database path is required');
   }
+  privateSqliteSync(path);
   const db = new Database(path, { strict: true });
   try {
     db.run('PRAGMA busy_timeout = 5000');

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { readdir, rm } from 'node:fs/promises';
 import * as z from 'zod/v4';
 import { createVault, openVault, type Vault } from '../secrets/vault';
-import { privateDirectory, privatePaths, readPrivate, writePrivate } from '../secrets/vault-files';
+import { privateDirectory, privatePaths, readPrivate, writePrivate, privateSqliteSync } from '../secrets/vault-files';
 import { PublicationSchema, type Publication } from '../mcp/publication';
 import { endpointSchema } from '../mcp/policy';
 import { isPublicOrigin } from '../config/endpoints';
@@ -34,7 +34,7 @@ export async function openSetupRepository(options: { directory: string }) {
  const directory = await ensure(options.directory), profiles = await ensure(join(directory, 'profiles'));
  const lockPath = join(directory, 'ownership.sqlite');
  try { await writePrivate(lockPath, new Uint8Array()); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
- await privatePaths([lockPath]); const db = new Database(lockPath);
+ privateSqliteSync(lockPath); await privatePaths([lockPath]); const db = new Database(lockPath);
  try { db.run('PRAGMA busy_timeout=0'); db.run('BEGIN IMMEDIATE'); } catch { db.close(); throw new SetupError(409, 'setup_already_running'); }
  const handles = new Map<string, ProfileHandle>(); let closed = false;
  const guard = () => { if (closed) throw new SetupError(503, 'setup_closed'); };

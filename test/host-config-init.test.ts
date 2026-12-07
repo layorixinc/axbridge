@@ -5,15 +5,16 @@ import { tmpdir } from 'node:os';
 import { buildHostConfig, ensureHostConfig } from '../src/config/host-init';
 import { privateDirectory } from '../src/secrets/vault-files';
 import { HostLaunchConfigSchema } from '../src/config/launch';
+const syntheticHome = process.platform === 'win32' ? 'D:\\Users\\x\\.axbridge' : '/home/x/.axbridge';
 
 test('answers become a validated host configuration with conservative defaults', () => {
-  const config = buildHostConfig({ publicOrigin: 'https://axbridge.axsdk.ai', bridgeIds: 'canvas, notes', ownerEmail: 'Owner@Example.com' }, 'D:\\Users\\x\\.axbridge');
+  const config = buildHostConfig({ publicOrigin: 'https://axbridge.axsdk.ai', bridgeIds: 'canvas, notes', ownerEmail: 'Owner@Example.com' }, syntheticHome);
   expect(HostLaunchConfigSchema.safeParse(config).success).toBe(true);
   expect(config).toMatchObject({ role: 'host', publicOrigin: 'https://axbridge.axsdk.ai', listenPort: 18080, controlPort: 17000, forwardPorts: Array.from({ length: 30 }, (_, i) => 17001 + i),
-    ownerBridgeIds: ['canvas', 'notes'], identity: { ownerEmail: 'owner@example.com', connectorTtlSeconds: 600, agentTtlSeconds: 600 }, stateDirectory: 'D:\\Users\\x\\.axbridge\\host-state', development: false });
+    ownerBridgeIds: ['canvas', 'notes'], identity: { ownerEmail: 'owner@example.com', connectorTtlSeconds: 600, agentTtlSeconds: 600 }, stateDirectory: join(syntheticHome, 'host-state'), development: false });
   for (const bad of [{ publicOrigin: 'http://axbridge.axsdk.ai', bridgeIds: 'a', ownerEmail: 'a@b.c' }, { publicOrigin: 'https://x/path', bridgeIds: 'a', ownerEmail: 'a@b.c' },
     { publicOrigin: 'https://x', bridgeIds: '', ownerEmail: 'a@b.c' }, { publicOrigin: 'https://x', bridgeIds: 'Bad Name', ownerEmail: 'a@b.c' }, { publicOrigin: 'https://x', bridgeIds: 'a', ownerEmail: 'nope' }])
-    expect(() => buildHostConfig(bad, 'D:\\Users\\x\\.axbridge')).toThrow();
+    expect(() => buildHostConfig(bad, syntheticHome)).toThrow();
 });
 
 test('the default host.json is written only when absent, only for the default path, and never over an existing file', async () => {

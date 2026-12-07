@@ -3,8 +3,8 @@ import { lstat, readdir } from 'node:fs/promises';
 import * as z from 'zod/v4';
 import type { LaunchConfig } from '../config/launch';
 import { createNativeAssets, type NativeAssetEntry } from '../runtime/assets';
-import { privateDirectory, privatePaths, readPrivate, writePrivate } from '../secrets/vault-files';
-import { embeddedRelease } from '../runtime/embedded-release';
+import { privateDirectory, privatePaths, readPrivate, writePrivate, privateSqliteSync } from '../secrets/vault-files';
+import { FRP_VERSION, readInstalledNativeRelease } from '../runtime/native-release';
 
 export async function stateDirectory(config: LaunchConfig, initialize: boolean) {
   if (initialize) {
@@ -31,21 +31,21 @@ export async function stateDirectory(config: LaunchConfig, initialize: boolean) 
 export async function markInitialized(state: string, role: LaunchConfig['role']) {
   await writePrivate(join(state, 'initialized.json'), new TextEncoder().encode(JSON.stringify({ version: 1, role })));
 }
+/** Engine source: an explicit protected `asset` override, otherwise the consent-installed pinned release under ~/.axbridge/native. */
 export async function launchAssets(config: Pick<LaunchConfig, 'role' | 'stateDirectory' | 'asset'>) {
   const engine = config.role === 'host' ? 'frps' : 'frpc';
   let entry: NativeAssetEntry;
-  if (embeddedRelease) {
-    if (config.asset) throw new Error('Standalone native asset overrides are forbidden');
-    const native = embeddedRelease.native[engine];
-    entry = { engine, version: embeddedRelease.frpVersion, sha256: native.sha256,
-      bytes: new Uint8Array(await Bun.file(native.path).arrayBuffer()), notices: embeddedRelease.notices };
-  } else {
+  if (config.asset) {
     const asset = config.asset;
-    if (!asset) throw new Error('Source launch requires protected native assets');
     for (const directory of new Set([dirname(asset.path), dirname(asset.noticesPath)])) await privateDirectory(directory, false);
     await privatePaths([asset.path, asset.noticesPath]);
-    entry = { engine, version: '0.72.0', sha256: asset.sha256, bytes: await readPrivate(asset.path, 256 * 1024 * 1024),
+    entry = { engine, version: FRP_VERSION, sha256: asset.sha256, bytes: await readPrivate(asset.path, 256 * 1024 * 1024),
       notices: new TextDecoder().decode(await readPrivate(asset.noticesPath, 65536)) };
+  } else {
+    const installed = await readInstalledNativeRelease();
+    if (!installed) throw new Error(`frp ${FRP_VERSION} is not installed; start host, connector or setup interactively once to download it with consent`);
+    const native = installed.engines[engine];
+    entry = { engine, version: installed.version, sha256: native.sha256, bytes: await readPrivate(native.path, 256 * 1024 * 1024), notices: installed.notices };
   }
   const assets = await createNativeAssets({ directory: join(config.stateDirectory, 'native-cache'), entries: [entry] });
   await assets.resolve(config.role === 'host' ? 'frps' : 'frpc');
@@ -70,6 +70,7 @@ export function launchOutcome(error: unknown, requestedStop: AbortSignal): { cod
 export async function holdInstanceLock(state: string, role: LaunchConfig['role']): Promise<{ release(): void }> {
   const { Database } = await import('bun:sqlite');
   try { await lstat(state); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`Explicit complete initialization required: run ${role} --init first (state ${state} is missing)`); throw error; }
+  privateSqliteSync(join(state, 'instance-lock.sqlite'));
   const db = new Database(join(state, 'instance-lock.sqlite'), { create: true, strict: true });
   try { db.exec('CREATE TABLE IF NOT EXISTS lock (id INTEGER); BEGIN IMMEDIATE'); }
   catch { db.close(); throw new Error(`An axbridge ${role} is already running for ${state}; stop it first (q/Ctrl+C in its console, or the service task)`); }

@@ -1,11 +1,44 @@
 {
   "name": "@layorixinc/axbridge",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
+  "description": "Publish a local web app or MCP server as an authenticated remote MCP service (Cloudflare Tunnel + frp), run with bunx.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/layorixinc/axbridge.git"
+  },
+  "homepage": "https://layorixinc.github.io/axbridge/",
+  "bugs": {
+    "url": "https://github.com/layorixinc/axbridge/issues"
+  },
+  "keywords": [
+    "mcp",
+    "tunnel",
+    "frp",
+    "bun",
+    "claude",
+    "chatgpt",
+    "remote-mcp"
+  ],
   "type": "module",
+  "bin": {
+    "axbridge": "src/main.ts"
+  },
+  "files": [
+    "src",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "bun": ">=1.4.2"
+  },
+  "os": [
+    "win32",
+    "linux",
+    "darwin"
+  ],
   "scripts": {
     "start": "bun src/main.ts",
-    "build:windows": "bun scripts/build-windows.ts",
     "test": "bun test test",
     "typecheck": "tsc --noEmit"
   },

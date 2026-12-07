@@ -9,7 +9,7 @@ Run this on the PC where the app runs. It can be the host PC or a different Wind
 ## Open the wizard
 
 ```powershell
-.\axbridge.exe setup
+bunx @layorixinc/axbridge setup
 ```
 
 The command writes a private, one-use bootstrap file and opens it in your browser; click **Open private setup**. The wizard talks only to the local setup process. Closing the browser tab does not stop anything; stopping the process (`q` + Enter or Ctrl+C) stops every running connector and locks the vaults.

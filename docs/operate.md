@@ -7,7 +7,7 @@ title: Operate
 ## What keeps running
 
 - The **host** process (terminal or Scheduled Task) on the host PC.
-- The **connector** process (`axbridge.exe setup` left running, with the profile started) on the app's PC.
+- The **connector** process (`bunx @layorixinc/axbridge setup` left running, with the profile started) on the app's PC.
 - Your **app**.
 - Your tunnel (for example Cloudflare Tunnel's own service).
 
@@ -37,15 +37,15 @@ Status is visible per profile in the wizard (`ready · generation N`, `reconnect
 ## Host service
 
 ```powershell
-.\axbridge.exe host --install-service logon     # replaces an existing task; restarts it if it was running
-.\axbridge.exe host --uninstall-service          # stops and removes the task; keeps state and vault
+bunx @layorixinc/axbridge host --install-service logon     # replaces an existing task; restarts it if it was running
+bunx @layorixinc/axbridge host --uninstall-service          # stops and removes the task; keeps state and vault
 ```
 
 The task's supervisor restarts the host child after a crash with backoff and logs status to `<state>\service.log`. To run in a terminal instead, stop the task first; the two modes refuse to run at the same time.
 
 ## Console diagnostics
 
-Both `axbridge.exe host` and `axbridge.exe setup` print one JSON object per line to standard output. Lines carry an `event`, a `role` and bounded fields (bridge, generation, HTTP status, reason or code, request id); they never contain tokens, request bodies or credentials. Useful events:
+Both `bunx @layorixinc/axbridge host` and `bunx @layorixinc/axbridge setup` print one JSON object per line to standard output. Lines carry an `event`, a `role` and bounded fields (bridge, generation, HTTP status, reason or code, request id); they never contain tokens, request bodies or credentials. Useful events:
 
 | Where | Event | Meaning |
 |---|---|---|

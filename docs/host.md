@@ -4,17 +4,17 @@ title: Host setup
 
 # Host setup
 
-The host is the single process that owns your public address. Today it runs on **Windows 10+ (x64)** from the standalone `axbridge.exe`. Other platforms are not supported by the packaged build.
+The host is the single process that owns your public address. It runs with `bunx @layorixinc/axbridge` on Windows, Linux and macOS (Bun 1.4.2+). Unattended service mode (`--install-service`, `--protect-unlock`) is Windows-only; on Linux/macOS run it in a terminal or under your own supervisor.
 
 ## Prerequisites
 
 - A public HTTPS hostname that reaches this PC. The reference deployment uses Cloudflare Tunnel with two routes: the host origin (owner console and MCP) and a separate connector origin (for example `axbridge.axsdk.ai` and `connect-axbridge.axsdk.ai`) pointing at the host's listen port and control port respectively. axbridge does not configure DNS or the tunnel; keep that under your own control.
-- `axbridge.exe` (built from the repository with `bun run build:windows`; a published download is not yet available).
+- Bun 1.4.2 or newer; `bunx @layorixinc/axbridge` fetches the package. frp 0.72.0 is downloaded once with your consent on the first interactive start (pinned SHA-256, GitHub release host only) into `~/.axbridge/native`.
 
 ## Initialize
 
 ```powershell
-.\axbridge.exe host --init
+bunx @layorixinc/axbridge host --init
 ```
 
 If `%USERPROFILE%\.axbridge\host.json` does not exist, the command asks for:
@@ -30,14 +30,14 @@ It writes `host.json` (listen port 18080, control port 17000, a pool of forward 
 In a terminal (prompts for the vault passphrase, serves until `q` + Enter or Ctrl+C):
 
 ```powershell
-.\axbridge.exe host
+bunx @layorixinc/axbridge host
 ```
 
 Unattended, as a Scheduled Task at your logon:
 
 ```powershell
-.\axbridge.exe host --protect-unlock          # stores the passphrase machine-bound (DPAPI); interactive once
-.\axbridge.exe host --install-service logon   # registers and starts the task; no elevation needed
+bunx @layorixinc/axbridge host --protect-unlock          # stores the passphrase machine-bound (DPAPI); interactive once
+bunx @layorixinc/axbridge host --install-service logon   # registers and starts the task; no elevation needed
 ```
 
 `--install-service startup` registers an at-startup task instead (needs an elevated console). `--uninstall-service` stops and removes the task and keeps your state. Foreground and task modes exclude each other: a second start is refused while one is running.

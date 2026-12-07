@@ -22,7 +22,7 @@ test('CLI rejects credential flags and unknown role arguments', () => {
 
 test('launcher configuration cannot select arbitrary destinations, plaintext secrets or implicit HTTP trust', () => {
   expect(LaunchConfigSchema.safeParse(connector).success).toBe(true);
-  expect(LaunchConfigSchema.safeParse({ ...connector, asset: undefined }).success).toBe(false);
+  expect(LaunchConfigSchema.safeParse({ ...connector, asset: undefined }).success).toBe(true); // engine comes from the consent-installed release
   for (const config of [
     { ...connector, development: false }, { ...connector, hostOrigin: 'http://remote.invalid' },
     { ...connector, localEndpoint: 'http://192.168.0.1:5555/mcp' }, { ...connector, passphrase: 'private' },

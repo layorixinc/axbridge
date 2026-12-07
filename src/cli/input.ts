@@ -1,7 +1,7 @@
 import * as z from 'zod/v4';
 import { StringDecoder } from 'node:string_decoder';
 import type { Command } from '../cli';
-import { readConsoleSecret } from './windows-input';
+import { readConsoleSecret } from './console-input';
 
 const secret = z.string().min(1).max(16384).refine(value => !value.includes('\0'));
 const packet = { passphrase: secret.max(4096) };

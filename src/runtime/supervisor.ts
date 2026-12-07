@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { ManagedProcess, ProcessExit, ProcessSupervisor } from './contracts';
 import { digest } from './assets';
 import { windowsCommand } from './windows-job';
@@ -18,11 +19,11 @@ export function createProcessSupervisor(): ProcessSupervisor {
       if (artifacts.length) await privatePaths([...artifacts]);
       signal.throwIfAborted();
       const windows = process.platform === 'win32';
-      const command = windows ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : executable.path;
-      const payload = windows ? guardianPayload(command, { executable: executable.path, command: windowsCommand([executable.path, ...args]), artifacts }) : '';
-      const child = spawn(command, windows ? ['-NoProfile', '-NonInteractive', '-Command', windowsBootstrapScript] : [...args], {
-        stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: !windows,
-      });
+      const command = windows ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : process.execPath;
+      const payload = windows ? guardianPayload(command, { executable: executable.path, command: windowsCommand([executable.path, ...args]), artifacts })
+        : JSON.stringify({ executable: executable.path, args, artifacts }) + '\n';
+      const guardianArgs = windows ? ['-NoProfile', '-NonInteractive', '-Command', windowsBootstrapScript] : [fileURLToPath(new URL('./posix-guardian.ts', import.meta.url))];
+      const child = spawn(command, guardianArgs, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: !windows });
       child.stderr!.resume();
       const lifetime = new AbortController(), exit = Promise.withResolvers<ProcessExit>();
       const owned = Promise.withResolvers<void>();
@@ -33,25 +34,22 @@ export function createProcessSupervisor(): ProcessSupervisor {
       };
       child.once('error', () => finish(null, null));
       child.once('close', finish);
-      if (windows) {
-        let text = '';
-        child.stdout!.on('data', (chunk: Buffer) => { text += chunk.toString(); if (text.includes('owned')) owned.resolve(); if (text.length > 128) void stop(0).catch(() => {}); });
-        child.stdin!.on('error', () => {});
-        child.stdin!.write(payload);
-      } else { child.once('spawn', () => owned.resolve()); child.stdout!.resume(); }
+      let text = '';
+      child.stdout!.on('data', (chunk: Buffer) => { text += chunk.toString(); if (text.includes('owned')) owned.resolve(); if (text.length > 128) void stop(0).catch(() => {}); });
+      child.stdin!.on('error', () => {});
+      child.stdin!.write(payload);
       const stop = (graceMs: number): Promise<void> => {
         if (stopping) return stopping;
         lifetime.abort();
         stopping = (async () => {
           if (done) return;
-          if (windows) child.stdin!.end();
-          else if (child.pid) { try { process.kill(-child.pid, 'SIGTERM'); } catch {} }
+          child.stdin!.end();
           const deadline = Promise.withResolvers<never>();
           const timer = setTimeout(() => {
             if (done) return;
             if (windows) deadline.reject(new Error('Native guardian cleanup unconfirmed'));
             else if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }
-          }, windows ? Math.max(10_000, Math.min(graceMs, 30_000)) : Math.max(0, Math.min(graceMs, 30_000)));
+          }, windows ? Math.max(10_000, Math.min(graceMs, 30_000)) : Math.max(6_000, Math.min(graceMs + 6_000, 30_000)));
           try { await Promise.race([exit.promise, deadline.promise]); } finally { clearTimeout(timer); }
         })();
         return stopping;

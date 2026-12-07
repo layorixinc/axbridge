@@ -1,34 +1,44 @@
+#!/usr/bin/env bun
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseCommandLine } from './cli';
 import { readLaunchConfig } from './config/launch';
 import { readSecrets, shutdownInput } from './cli/input';
 import { status, launchOutcome } from './app/launch-state';
-import { embeddedRelease } from './runtime/embedded-release';
-import { readConsoleSecret } from './cli/windows-input';
+import { ensureNativeRelease, FRP_VERSION, readInstalledNativeRelease } from './runtime/native-release';
+import { consentToNativeDownload } from './cli/native-consent';
+import { readConsoleSecret } from './cli/console-input';
+
+// Every file this process creates (SQLite databases and their journals, caches, launchers) must be owner-only; vault checks refuse group/world bits.
+if (process.platform !== 'win32') process.umask(0o077);
+const packageRoot = () => fileURLToPath(new URL('../', import.meta.url));
+async function packageVersion(): Promise<string> { try { return String(JSON.parse(await readFile(join(packageRoot(), 'package.json'), 'utf8')).version); } catch { return 'unknown'; } }
 
 async function run(args: string[]) {
   if (args.length === 1 && args[0] === '--licenses') {
-    if (!embeddedRelease) throw new Error('License bundle is available in the standalone artifact');
-    await new Promise<void>((resolve, reject) => process.stdout.write(embeddedRelease!.notices + '\n', error => error ? reject(error) : resolve()));
+    const { collectProductionNotices } = await import('./runtime/notices');
+    const installed = await readInstalledNativeRelease();
+    const text = (installed ? installed.notices + '\n\n' : `frp ${FRP_VERSION} is not installed yet; its LICENSE is recorded on download.\n\n`) + await collectProductionNotices(packageRoot());
+    await new Promise<void>((resolve, reject) => process.stdout.write(text + '\n', error => error ? reject(error) : resolve()));
     return;
   }
   if (args.length === 1 && args[0] === '--version') {
-    process.stdout.write(embeddedRelease ? `axbridge ${embeddedRelease.version} (Windows x64; Bun ${embeddedRelease.bunVersion}; frp ${embeddedRelease.frpVersion})\n`
-      : `axbridge development (Bun ${Bun.version})\n`); return;
+    process.stdout.write(`axbridge ${await packageVersion()} (Bun ${Bun.version}; frp ${FRP_VERSION}; ${process.platform}-${process.arch})\n`); return;
   }
   if (args.length === 1 && args[0] === '--help') {
-    process.stdout.write((embeddedRelease ? 'axbridge standalone CLI (Windows x64)\n' : 'axbridge development CLI (Bun, Windows)\n') +
+    process.stdout.write('axbridge CLI (bunx @layorixinc/axbridge; Windows, Linux, macOS)\n' +
       '  setup [--directory <private-path>] [--no-open] (default when no arguments; profiles under ~/.axbridge/setup)\n' +
       '  host|connector [--config <private-json-path>] [--init] [--secrets-stdin] (default ~/.axbridge/host.json or connector.json)\n' +
       '  host [--config <path>] --protect-unlock | --install-service logon|startup | --uninstall-service | --service\n' +
-      '~ is the user profile directory (%USERPROFILE% on Windows).\n' +
+      '  --version | --licenses\n' +
+      '~ is the user profile directory (%USERPROFILE% on Windows, $HOME elsewhere). frp is downloaded once with consent into ~/.axbridge/native.\n' +
       'Secrets: hidden terminal input or one bounded JSON line on explicitly selected stdin.\n' +
       'Host --init initializes only (if ~/.axbridge/host.json is missing it asks for the public origin, bridge names and owner email and writes it); connector --init enrolls and connects.\n' +
-      '--protect-unlock stores the vault passphrase machine-bound (DPAPI) for --service; --install-service logon|startup registers a Scheduled Task running the supervised --service (startup/S4U needs an elevated console).\n' +
+      '--protect-unlock stores the vault passphrase machine-bound (DPAPI) for --service; --install-service logon|startup registers a Scheduled Task running the supervised --service (startup/S4U needs an elevated console). Service modes are Windows-only.\n' +
       'Normal launch opens initialized state. Enter q or use Ctrl+C to stop.\n');
-    if (embeddedRelease) process.stdout.write('  --version | --licenses\nNative engines and vault worker are embedded. Omit asset from configuration.\n');
     return;
   }
-  if (process.platform !== 'win32') throw new Error('Launcher forced-parent cleanup requires supported Windows runtime');
   if (args.length === 0 || args[0] === 'setup') { const { launchSetup } = await import('./setup/launch'); await launchSetup(args); return; }
   const command = parseCommandLine(args);
   if (command.role === 'host' && command.init && !command.secretsStdin) {
@@ -43,6 +53,7 @@ async function run(args: string[]) {
     const { runHostServiceCommand } = await import('./app/service-launch');
     await runHostServiceCommand(command, config); return;
   }
+  if (!config.asset) await ensureNativeRelease({ consent: consentToNativeDownload, report: status });
   const secrets = await readSecrets(command, config.role === 'connector' ? config.localEndpoint : undefined);
   // Host --init is a finite operation: no stop prompt. Connector --init enrolls and then keeps serving, so it keeps the prompt.
   const finite = config.role === 'host' && command.init;

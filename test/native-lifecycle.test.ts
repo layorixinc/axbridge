@@ -32,7 +32,7 @@ test('owned child readiness, idempotent stop and startup exit are distinct', asy
   await failed.stop(50);
 }, 30_000);
 
-test.skipIf(process.platform !== 'win32')('forced owner death closes its native Job Object without affecting an unrelated listener', async () => {
+test('forced owner death closes its native guardian without affecting an unrelated listener', async () => {
   const port = await freePort();
   const root = await mkdtemp(join(tmpdir(), 'axbridge-owned-artifacts-'));
   const ownedDirectory = await privateDirectory(join(root, 'owned'), true);
@@ -55,8 +55,11 @@ test.skipIf(process.platform !== 'win32')('forced owner death closes its native 
     const output = await Promise.race([reader.read(), Bun.sleep(15_000).then(() => { throw new Error('Owned parent readiness deadline'); })]);
     expect(new TextDecoder().decode(output.value)).toContain('ready'); reader.releaseLock();
     expect(await portClosed(port)).toBe(false);
-    const killer = Bun.spawn([join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), '-NoProfile', '-NonInteractive', '-Command', `Stop-Process -Id ${parent.pid} -Force`], { stdout: 'ignore', stderr: 'ignore' });
-    expect(await killer.exited).toBe(0); await parent.exited;
+    if (process.platform === 'win32') {
+      const killer = Bun.spawn([join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), '-NoProfile', '-NonInteractive', '-Command', `Stop-Process -Id ${parent.pid} -Force`], { stdout: 'ignore', stderr: 'ignore' });
+      expect(await killer.exited).toBe(0);
+    } else process.kill(parent.pid, 'SIGKILL');
+    await parent.exited;
     await until(() => portClosed(port), new AbortController().signal);
     await until(async () => { try { await readFile(artifact); return false; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; return true; } }, new AbortController().signal);
     expect(await (await fetch(`http://127.0.0.1:${unrelated.port}`)).text()).toBe('unrelated');

@@ -1,4 +1,5 @@
 import { Database } from 'bun:sqlite';
+import { privateSqliteSync } from '../secrets/vault-files';
 import type { BridgeRegistration } from '../bridge/model';
 import type { BridgeSaveResult } from '../bridge/ports';
 import { PublicationError, type PublicationMutation, type PublicationRepository } from '../bridge/publications';
@@ -71,6 +72,7 @@ export function createPublicationRepository(options: {
   return {
     claim() {
       options.guard(); if (lock) throw new Error('Publication worker already running');
+      privateSqliteSync(options.path + '.publication-lock.sqlite');
       const owned = new Database(options.path + '.publication-lock.sqlite', { create: true, strict: true });
       try {
         owned.exec('BEGIN IMMEDIATE');

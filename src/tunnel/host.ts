@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import type { BridgeCatalog } from '../bridge/ports';
 import type { CredentialVerifier } from '../identity/credentials';
 import type { NativeAssets, ProcessSupervisor, ManagedProcess } from '../runtime/contracts';
-import { privateDirectory, writePrivate } from '../secrets/vault-files';
+import { privateDirectory, writePrivate, privateSqliteSync } from '../secrets/vault-files';
 import { BindingAssignmentSchema } from '../wire/contracts';
 import { createBindings } from './bindings';
 import { createFrpAdmission, frpProxyName } from './admission';
@@ -31,6 +31,7 @@ export async function startNativeHost(options: NativeHostOptions) {
       || options.forwardPorts.includes(options.controlPort)) throw new TypeError('Invalid native control port');
   const directory = await privateDirectory(options.directory, false);
   // Separate held lock: generation increments commit in a different database and survive restarts.
+  privateSqliteSync(join(directory, 'native-lock.sqlite')); privateSqliteSync(join(directory, 'native-generations.sqlite'));
   const lock = new Database(join(directory, 'native-lock.sqlite'), { create: true, strict: true });
   try { lock.exec('CREATE TABLE IF NOT EXISTS lock (id INTEGER); BEGIN IMMEDIATE'); } catch { lock.close(); throw new Error('Native host already running'); }
   const state = new Database(join(directory, 'native-generations.sqlite'), { create: true, strict: true });

@@ -1,4 +1,5 @@
 import { Database } from 'bun:sqlite';
+import { privateSqliteSync } from '../secrets/vault-files';
 import * as z from 'zod/v4';
 import { CredentialDefinitionSchema, CredentialRecordSchema, type CredentialCatalog, type CredentialRecord } from '../identity/records';
 import type { EnrollmentRepository } from '../connector/enrollment-records';
@@ -29,6 +30,7 @@ function decode(value: unknown): CredentialRecord | null {
 /** No bearer tokens, passwords, signing keys or mutable grant updates are stored here. */
 export function openCredentialStore(path: string, options: { keyIssuer?: string } = {}): CredentialStore {
   if (!path.trim() || path === ':memory:' || path.startsWith('file:')) throw new TypeError('A filesystem credential database path is required');
+  privateSqliteSync(path);
   const db = new Database(path, { strict: true });
   try {
     db.run('PRAGMA busy_timeout = 5000');
