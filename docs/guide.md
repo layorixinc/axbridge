@@ -14,7 +14,7 @@ Everything runs on one Windows PC here. The host (public address) and the connec
 |---|---|
 | Windows 10/11, Linux or macOS | [Bun](https://bun.sh) 1.4.2 or newer installed; the walkthrough screenshots are from Windows |
 | `bunx @layorixinc/axbridge` | Runs the published package; the first interactive start asks for consent and downloads frp 0.72.0 (digest-verified) into `~/.axbridge/native` |
-| A public HTTPS hostname routed to this PC | The reference setup uses Cloudflare Tunnel with two hostnames: `axbridge.axsdk.ai` → `127.0.0.1:18080` and `connect-axbridge.axsdk.ai` → `127.0.0.1:17000`. axbridge never changes DNS or the tunnel |
+| A public HTTPS hostname routed to this PC | The reference setup uses Cloudflare Tunnel with two hostnames: `agxbridge.ai` → `127.0.0.1:18080` and `connect.agxbridge.ai` → `127.0.0.1:17000`. axbridge never changes DNS or the tunnel |
 | axcanvas running | `http://127.0.0.1:43821` in this guide; source at [github.com/layorixinc/axcanvas](https://github.com/layorixinc/axcanvas) |
 
 ## 1. Initialize the host (once)
@@ -85,8 +85,8 @@ Fill **New publication**:
 | Field | Value for axcanvas |
 |---|---|
 | Profile name | `axcanvas` |
-| axbridge host origin | `https://axbridge.axsdk.ai` |
-| Connector tunnel origin | `https://connect-axbridge.axsdk.ai` |
+| axbridge host origin | `https://agxbridge.ai` |
+| Connector tunnel origin | `https://connect.agxbridge.ai` |
 | Publication type | **Tool manifest (local server)** |
 | Exact local endpoint | `http://127.0.0.1:43821/api` |
 | Tool manifest URL | `http://127.0.0.1:43821/api/agent/v1/axbridge-manifest.json` |
@@ -112,7 +112,7 @@ Back in the owner console the bridge badge is **Ready**.
 
 ![Bridge ready](images/owner-bridge-ready.png)
 
-The bridge is now live at `https://axbridge.axsdk.ai/b/axcanvas/mcp`. Keep the `setup` window open (closing it stops the connector).
+The bridge is now live at `https://agxbridge.ai/b/axcanvas/mcp`. Keep the `setup` window open (closing it stops the connector).
 
 ## 6. Connect Claude (web)
 

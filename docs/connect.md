@@ -27,8 +27,8 @@ On the host's `/owner` page, create the bridge (if needed), **Publish** it and *
 | Field | Enter |
 |---|---|
 | Profile name | Any local label |
-| axbridge host origin | The host's public origin, e.g. `https://axbridge.axsdk.ai` |
-| Connector tunnel origin | The connector origin, e.g. `https://connect-axbridge.axsdk.ai` |
+| axbridge host origin | The host's public origin, e.g. `https://agxbridge.ai` |
+| Connector tunnel origin | The connector origin, e.g. `https://connect.agxbridge.ai` |
 | Publication type | **Existing MCP server**, **HTTP API functions**, or **Tool manifest (local server)** |
 | Exact local endpoint | A literal loopback address with a port, e.g. `http://127.0.0.1:5555/mcp`. For a manifest, the server's endpoint (replaced by the manifest's own on import). |
 | Tool manifest URL | Manifest mode only: e.g. `http://127.0.0.1:43821/api/agent/v1/axbridge-manifest.json` (see [Tool manifests](axcanvas)) |

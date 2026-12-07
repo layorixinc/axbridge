@@ -6,7 +6,7 @@ import { HostLaunchConfigSchema } from './launch';
 import { privateDirectory, writePrivate } from '../secrets/vault-files';
 
 export interface HostAnswers { publicOrigin: string; bridgeIds: string; ownerEmail: string; appHostSuffix?: string }
-const originAnswer = z.string().trim().min(1, 'An origin is required').refine(value => { try { const url = new URL(value); return url.protocol === 'https:' && url.origin === value.replace(/\/$/, '') && !url.search && !url.hash; } catch { return false; } }, 'Use an HTTPS origin without a path, for example https://axbridge.axsdk.ai');
+const originAnswer = z.string().trim().min(1, 'An origin is required').refine(value => { try { const url = new URL(value); return url.protocol === 'https:' && url.origin === value.replace(/\/$/, '') && !url.search && !url.hash; } catch { return false; } }, 'Use an HTTPS origin without a path, for example https://agxbridge.ai');
 const bridgeAnswer = z.string().transform(value => value.split(/[\s,]+/).filter(Boolean)).pipe(z.array(z.string().refine(isBridgeId, 'Bridge names use lowercase letters, digits and hyphens')).min(1, 'At least one bridge name is required').max(128));
 const emailAnswer = z.string().trim().pipe(z.email('Enter a valid email address').max(254));
 const suffixAnswer = z.string().trim().toLowerCase().refine(value => value === '' || isAppHostSuffix(value), 'Enter a zone such as agxbridge.ai (no https://, no path) or leave it empty');
@@ -42,7 +42,7 @@ export async function ensureHostConfig(options: { path: string; isDefault: boole
     }
     throw new Error('Too many invalid answers; nothing was written');
   };
-  const publicOrigin = await answer('Public HTTPS origin (for example https://axbridge.axsdk.ai)', originAnswer);
+  const publicOrigin = await answer('Public HTTPS origin (for example https://agxbridge.ai)', originAnswer);
   const bridgeIds = await answer('Bridge names, comma separated (for example canvas)', bridgeAnswer);
   const ownerEmail = await answer('Owner sign-in email', emailAnswer);
   const appHostSuffix = await answer('App UI zone: <bridge>.<zone> serves each app\'s own web UI (for example agxbridge.ai; Enter to skip)', suffixAnswer);

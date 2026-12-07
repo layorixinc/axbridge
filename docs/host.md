@@ -8,7 +8,7 @@ The host is the single process that owns your public address. It runs with `bunx
 
 ## Prerequisites
 
-- A public HTTPS hostname that reaches this PC. The reference deployment uses Cloudflare Tunnel with two routes: the host origin (owner console and MCP) and a separate connector origin (for example `axbridge.axsdk.ai` and `connect-axbridge.axsdk.ai`) pointing at the host's listen port and control port respectively. axbridge does not configure DNS or the tunnel; keep that under your own control.
+- A public HTTPS hostname that reaches this PC. The reference deployment uses Cloudflare Tunnel with two routes: the host origin (owner console and MCP) and a separate connector origin (for example `agxbridge.ai` and `connect.agxbridge.ai`) pointing at the host's listen port and control port respectively. axbridge does not configure DNS or the tunnel; keep that under your own control.
 - Bun 1.4.2 or newer; `bunx @layorixinc/axbridge` fetches the package. frp 0.72.0 is downloaded once with your consent on the first interactive start (pinned SHA-256, GitHub release host only) into `~/.axbridge/native`.
 
 ## Public hostname (Cloudflare Tunnel)
@@ -43,7 +43,7 @@ bunx @layorixinc/axbridge host --init
 
 If `~/.axbridge/host.json` does not exist, the command asks for:
 
-1. **Public HTTPS origin** – for example `https://axbridge.axsdk.ai` (origin only, no path).
+1. **Public HTTPS origin** – for example `https://agxbridge.ai` (origin only, no path).
 2. **Bridge names** – comma separated; these become the first bridges. You can add more later from the console.
 3. **Owner sign-in email**.
 

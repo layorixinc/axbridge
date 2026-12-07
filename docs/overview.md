@@ -8,7 +8,7 @@ title: Overview
 
 | Role | Runs on | Responsibility |
 |---|---|---|
-| **Host** | The PC that owns the public address (for example `https://axbridge.axsdk.ai`) | Owner sign-in, bridge management, OAuth for cloud agents, routing each bridge to its connector |
+| **Host** | The PC that owns the public address (for example `https://agxbridge.ai`) | Owner sign-in, bridge management, OAuth for cloud agents, routing each bridge to its connector |
 | **Connector** | The PC where the app runs (can be the host PC) | Opens an outbound, authenticated connection to the host and forwards approved calls to the app on `127.0.0.1` |
 | **App** | Same PC as the connector | Your MCP server, HTTP API or axcanvas. Unchanged. |
 
