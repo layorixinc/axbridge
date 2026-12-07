@@ -1,6 +1,6 @@
 {
   "name": "@layorixinc/axbridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Publish a local web app or MCP server as an authenticated remote MCP service (Cloudflare Tunnel + frp), run with bunx.",
   "license": "MIT",
   "repository": {
