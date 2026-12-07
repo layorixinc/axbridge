@@ -11,6 +11,7 @@ Honest boundaries as of the current build. Items marked *not verified* may work 
 - Runs with `bunx @layorixinc/axbridge` under Bun 1.4.2+ on Windows 10+, Linux (x64/arm64) and macOS (x64/arm64); frp is downloaded with consent for those five targets only.
 - Windows carried the full public and hosted-client acceptance. Linux (Ubuntu x64): package install, consent download, `host --init`, a loopback `host` run and `setup` verified; the public path from a Linux host is *not verified*.
 - macOS (arm64): package install, consent download, `host --init`, a loopback `host` run and `setup` verified; the public path from a macOS host is *not verified*.
+- App UI through a bridge works for apps that accept their public hostname and use cookies/SSE/long-poll; WebSocket upgrades through the app relay are not supported yet. Opening the app inside the Claude/ChatGPT chat (MCP Apps) is designed, not implemented.
 - Unattended service mode (`--protect-unlock`, `--install-service`) is Windows-only (Task Scheduler + DPAPI). On Linux/macOS run the host in a terminal or under your own supervisor; there is no systemd/launchd integration yet.
 - Published: `@layorixinc/axbridge` 0.1.0 on npm (MIT); `bunx @layorixinc/axbridge --version` verified on Windows, Linux and macOS.
 - Sleep/hibernate of the host PC, power loss, and clean reinstall on a fresh OS: *not verified*.

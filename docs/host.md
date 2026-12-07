@@ -27,6 +27,10 @@ The reference deployment is a Cloudflare Tunnel (free plan is enough):
 3. Leave WebSockets enabled (the default) — the connector origin needs them. Do not enable Cloudflare Access or any other login layer in front of the public origin: axbridge does its own authentication and OAuth metadata discovery must stay reachable.
 4. Use the public origin in `host --init` exactly as `https://axbridge.example.com`; give the connector origin to people who connect (the wizard asks for both).
 
+### App UI zone (optional)
+
+To let people open a published app's **own web UI** (not just its MCP tools), give the host an app zone: answer the *App UI zone* question in `host --init` (or set `appHostSuffix` in `host.json`) and add one wildcard route `*.<zone>` → `http://127.0.0.1:18080` (plus explicit routes for the public and connector origins **above** it; Cloudflare matches the first rule). Each bridge then serves its app at `https://<bridge>.<zone>/`: the browser signs in on the public origin, is admitted when it is the owner or a member of that bridge, and the connector relays only to the loopback origin you approved in the wizard ("Also expose this app's own web UI"). The app must accept that hostname; for axcanvas set `AXCANVAS_PUBLIC_URL=https://<bridge>.<zone>`. Reserved names (`www`, `connect`, `app`, `api`, `auth`, …) can never be bridges.
+
 Any other reverse proxy that terminates TLS for both hostnames, forwards to the two loopback ports and passes WebSocket upgrades (Caddy, nginx, a VPS with a reverse SSH tunnel) works the same way; the host only sees plain HTTP on loopback. Keep the two hostnames separate: the connector origin carries only the frp protocol and must not be the public origin.
 
 Both hostnames must resolve to the host **before** the first `host` run: on startup the engine fetches OpenID discovery from the public origin and fails if the name does not resolve.

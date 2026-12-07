@@ -15,7 +15,7 @@ Claude / ChatGPT ──HTTPS──▶ your public hostname ──Tunnel──▶
 
 - **Host**: owns the public address, owner sign-in, OAuth 2.1 (authorization code + PKCE, resource indicators) for cloud agents, per-bridge routing. Runs on the PC that has the public hostname.
 - **Connector**: runs next to the app, opens an outbound connection to the host, forwards only the tools you explicitly enabled to one approved loopback endpoint. No port forwarding on the app's network.
-- **Bridge**: one published app, reachable at `https://<host>/b/<name>/mcp` by the owner and by members the owner creates.
+- **Bridge**: one published app, reachable at `https://<host>/b/<name>/mcp` by the owner and by members the owner creates. With an **app zone** (`appHostSuffix`, e.g. `agxbridge.ai` with a `*.agxbridge.ai` route to the host) the app's own web UI is also served at `https://<name>.<zone>/` to signed-in owners and members: the browser is sent to the public origin to sign in, returns with a one-time grant, and the connector relays only to the loopback origin you approved in the wizard.
 - Works with any local MCP server (Streamable HTTP), plain HTTP APIs mapped tool-by-tool, or an app that serves a small [tool manifest](https://layorixinc.github.io/axbridge/axcanvas).
 
 ## Quick start
