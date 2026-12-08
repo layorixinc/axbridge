@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { Client, StreamableHTTPClientTransport, type CallToolResult, type Tool } from '@modelcontextprotocol/client';
 import { McpServer, createMcpHandler, WebStandardStreamableHTTPServerTransport, isLegacyRequest, fromJsonSchema, type AuthInfo } from '@modelcontextprotocol/server';
-import { APP_VIEW_RESOURCE_URI, APP_VIEW_TOOL, AppViewArgumentsSchema, appViewHtml, appViewPath, appViewUrl, parseAppViewHeader } from './app-view';
+import { APP_VIEW_RESOURCE_URI, APP_VIEW_TOOL, AppViewArgumentsSchema, appViewHtml, appViewPath, appViewResourceMeta, appViewUrl, parseAppViewHeader } from './app-view';
 import { PublicationSchema, UiMetaSchema, parsePublication, jsonSafe, localEndpoint, type Publication, type PublicationTool, type JsonValue, type UiMeta } from './policy';
 export { PublicationSchema, type Publication } from './policy';
 export type DiscoveredTool = Pick<Tool, 'name' | 'description' | 'inputSchema' | 'outputSchema' | 'annotations'> & { ui?: UiMeta };
@@ -213,8 +213,7 @@ export async function openPublication(options: { policy: Publication; bearerToke
       server.registerResource(APP_VIEW_RESOURCE_URI, APP_VIEW_RESOURCE_URI, { mimeType: UI_MIME }, async (_target, context) => {
         const view = appViewOf(context.http?.authInfo);
         if (!view) throw new Error('app_view_unavailable');
-        const ui = { csp: { frameDomains: ['https://' + view.appHost] }, domain: 'https://' + view.appHost, prefersBorder: true };
-        return { contents: [{ uri: APP_VIEW_RESOURCE_URI, mimeType: UI_MIME, text: appViewHtml(view.appHost), _meta: { ui } }] };
+        return { contents: [{ uri: APP_VIEW_RESOURCE_URI, mimeType: UI_MIME, text: appViewHtml(view.appHost), _meta: appViewResourceMeta(view.appHost) }] };
       });
     }
     // MCP App views: exactly the ui:// resources that a published, enabled tool references are readable; nothing else upstream is listed or read.

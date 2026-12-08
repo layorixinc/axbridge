@@ -3,6 +3,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { PublicationSchema, discoverTools, openPublication, testPublication, type Publication } from '../src/mcp/publication';
+import { claudeSandboxHost } from '../src/mcp/app-view';
 
 const inputSchema = { type: 'object', properties: { id: { type: 'string', minLength: 1 } }, required: ['id'], additionalProperties: false };
 function httpPolicy(endpoint: string): Publication {
@@ -211,7 +212,8 @@ test('a publication with an approved app origin offers open_app_view whose view 
       const view = await client.readResource({ uri: 'ui://axbridge/app-view.html' });
       const content = view.contents[0] as { mimeType: string; text: string; _meta?: unknown };
       expect(content.mimeType).toBe('text/html;profile=mcp-app');
-      expect(content._meta).toEqual({ ui: { csp: { frameDomains: ['https://canvas.agxbridge.test'] }, domain: 'https://canvas.agxbridge.test', prefersBorder: true } });
+      expect(content._meta).toEqual({ ui: { csp: { frameDomains: ['https://canvas.agxbridge.test'] }, domain: claudeSandboxHost('https://canvas.agxbridge.test/mcp'), prefersBorder: true } });
+      expect(claudeSandboxHost('https://example.com/mcp')).toBe('c3d80a4ed901ee05b21755a88273b4a4.claudemcpcontent.com'); // value documented by Claude
       expect(content.text).toContain("createElement('iframe')"); expect(content.text).toContain('ui/open-link'); expect(content.text).not.toContain('g-one-0123456789abcdef'); // the grant travels in the tool result, never in the shared shell
       // Paths outside the app (other origins, protocol-relative) are refused.
       expect((await client.callTool({ name: 'open_app_view', arguments: { path: 'https://evil.test/' } })).isError).toBe(true);

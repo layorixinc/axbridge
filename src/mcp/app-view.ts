@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as z from 'zod/v4';
 
 export const APP_VIEW_RESOURCE_URI = 'ui://axbridge/app-view.html';
@@ -22,6 +23,14 @@ export function appViewPath(value: string | undefined): string | null {
   return /^\/(?!\/)[^\s\\]*$/.test(path) ? path : null;
 }
 
+/** Claude's sandbox host for a server URL (first 32 hex of SHA-256 + .claudemcpcontent.com); the site's frame-ancestors must list it and https://claude.ai. */
+export function claudeSandboxHost(serverUrl: string): string { return createHash('sha256').update(serverUrl, 'utf8').digest('hex').slice(0, 32) + '.claudemcpcontent.com'; }
+/** ChatGPT's generated widget origin for a server URL. */
+export function chatgptSandboxHost(serverUrl: string): string { return 'mcp-endpoint-' + createHash('sha256').update(serverUrl, 'utf8').digest('hex').slice(0, 32) + '.web-sandbox.oaiusercontent.com'; }
+/** Resource-level MCP Apps metadata for the shell: nested-frame origin, Claude's stable sandbox host as ui.domain. */
+export function appViewResourceMeta(appHost: string) {
+  return { ui: { csp: { frameDomains: ['https://' + appHost] }, domain: claudeSandboxHost('https://' + appHost + '/mcp'), prefersBorder: true } };
+}
 export function appViewUrl(appHost: string, grant: string, path: string): string {
   return `https://${appHost}/_axbridge/session?grant=${encodeURIComponent(grant)}&partitioned=1&next=${encodeURIComponent(path)}`;
 }
@@ -46,15 +55,19 @@ addEventListener('message', event => {
   if (message.id !== undefined && pending.has(message.id)) { pending.get(message.id)(message.result ?? message.error); pending.delete(message.id); return; }
   if (message.method === 'ui/notifications/tool-result') render(message.params?.structuredContent);
 });
+let allowedFrames;
+const frameAllowed = () => !Array.isArray(allowedFrames) || allowedFrames.some(entry => entry === origin || (entry.startsWith('https://*.') && origin.endsWith(entry.slice(9))));
 function render(data) {
   const url = data && typeof data.url === 'string' && data.url.startsWith(origin + '/') ? data.url : null;
   if (!url) { status.textContent = 'The view did not receive an app address.'; return; }
   open.href = url; open.hidden = false;
+  if (!frameAllowed()) { status.textContent = 'This chat does not allow embedding the app here; open it in a new tab.'; return; }
   const iframe = document.createElement('iframe'); iframe.src = url; iframe.allow = 'clipboard-write'; iframe.referrerPolicy = 'no-referrer';
-  frame.replaceChildren(iframe); status.textContent = 'If the app does not appear, your browser blocks embedded sign-in; use the link.';
+  frame.replaceChildren(iframe); status.textContent = 'If the app does not appear, open it in a new tab.';
 }
 open.addEventListener('click', event => { event.preventDefault(); send('ui/open-link', { url: open.href }); });
-await send('ui/initialize', { protocolVersion: '2026-01-26', appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] }, appInfo: { name: 'axbridge-app-view', version: '1' } });
+const init = await send('ui/initialize', { protocolVersion: '2026-01-26', appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] }, appInfo: { name: 'axbridge-app-view', version: '1' } });
+allowedFrames = init && init.hostCapabilities && init.hostCapabilities.sandbox && init.hostCapabilities.sandbox.csp ? init.hostCapabilities.sandbox.csp.frameDomains : undefined;
 notify('ui/notifications/initialized', {});
 </script></body></html>`;
 }
