@@ -187,3 +187,38 @@ test('MCP App metadata and ui:// resources pass through only for reviewed tools 
     } finally { await client.close(); await publication.close(); }
   } finally { await handler.close(); await app.stop(true); }
 });
+
+test('a publication with an approved app origin offers open_app_view whose view frames the app host with the relay-supplied grant; without the grant it falls back to a link', async () => {
+  const app = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ ok: true }) });
+  try {
+    const policy = { ...httpPolicy(app.url.origin + '/api'), allowWrites: false };
+    const plain = await openPublication({ policy, signal: new AbortController().signal });
+    const { client: plainClient } = await connect(plain);
+    try { expect((await plainClient.listTools()).tools.map(tool => tool.name)).not.toContain('open_app_view'); }
+    finally { await plainClient.close(); await plain.close(); }
+    const publication = await openPublication({ policy, signal: new AbortController().signal, appView: { origin: app.url.origin } });
+    const relayHeaders = (extra: Record<string, string>) => ({ authorization: publication.authorization, 'x-axbridge-principal': 'owner', ...extra });
+    const client = new Client({ name: 'publication-test', version: '1' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(publication.endpoint), { requestInit: { headers: relayHeaders({ 'x-axbridge-app-view': 'canvas.agxbridge.test g-one-0123456789abcdef' }) } }));
+    try {
+      const listed = (await client.listTools()).tools.find(tool => tool.name === 'open_app_view')!;
+      expect(listed.annotations?.readOnlyHint).toBe(true);
+      expect(listed._meta).toEqual({ ui: { resourceUri: 'ui://axbridge/app-view.html', visibility: ['model', 'app'] } });
+      const result = await client.callTool({ name: 'open_app_view', arguments: { path: '/#session-1' } });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toEqual({ url: 'https://canvas.agxbridge.test/_axbridge/session?grant=g-one-0123456789abcdef&partitioned=1&next=%2F%23session-1', appHost: 'canvas.agxbridge.test' });
+      expect(result._meta).toEqual({ ui: { resourceUri: 'ui://axbridge/app-view.html' } });
+      const view = await client.readResource({ uri: 'ui://axbridge/app-view.html' });
+      const content = view.contents[0] as { mimeType: string; text: string; _meta?: unknown };
+      expect(content.mimeType).toBe('text/html;profile=mcp-app');
+      expect(content._meta).toEqual({ ui: { csp: { frameDomains: ['https://canvas.agxbridge.test'] }, domain: 'https://canvas.agxbridge.test', prefersBorder: true } });
+      expect(content.text).toContain("createElement('iframe')"); expect(content.text).toContain('ui/open-link'); expect(content.text).not.toContain('g-one-0123456789abcdef'); // the grant travels in the tool result, never in the shared shell
+      // Paths outside the app (other origins, protocol-relative) are refused.
+      expect((await client.callTool({ name: 'open_app_view', arguments: { path: 'https://evil.test/' } })).isError).toBe(true);
+    } finally { await client.close(); }
+    const noGrant = new Client({ name: 'publication-test', version: '1' });
+    await noGrant.connect(new StreamableHTTPClientTransport(new URL(publication.endpoint), { requestInit: { headers: relayHeaders({}) } }));
+    try { expect((await noGrant.callTool({ name: 'open_app_view', arguments: {} })).isError).toBe(true); }
+    finally { await noGrant.close(); await publication.close(); }
+  } finally { await app.stop(true); }
+});

@@ -94,7 +94,7 @@ export function createGateway(
             publicOrigin: routeOrigin, publicPath: routePath, upstream: lease.binding.upstream,
             upstreamAuthorization: lease.upstreamAuthorization,
             resourceMetadataUrl: routeOrigin + '/.well-known/oauth-protected-resource' + routePath,
-            ...limits, authorize: createBridgeAuthorizer(dependencies, lease),
+            ...limits, authorize: createBridgeAuthorizer(dependencies, lease, appId ? (request.headers.host ?? '').split(':')[0] : undefined),
             report: (event, fields) => dependencies.report?.(event, { bridgeId: id, generation: lease.binding.generation, ...fields }),
           });
           route = { lease, proxy, invalidated: () => remove(routeKey) };

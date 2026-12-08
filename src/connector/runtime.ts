@@ -61,7 +61,8 @@ export async function connectNativeConnector(options: NativeConnectorOptions): P
       // The host gateway already admitted this exchange; credential expiry ends the session (after drain), not individual in-flight requests.
       expiresAt: Date.now() + 120_000,
       // The only peer is the authenticated host gateway; its principal assertion is forwarded to the reviewed publication.
-      ...(typeof request.headers['x-axbridge-principal'] === 'string' ? { principalId: request.headers['x-axbridge-principal'] } : {}) }),
+      ...(typeof request.headers['x-axbridge-principal'] === 'string' ? { principalId: request.headers['x-axbridge-principal'] } : {}),
+      ...(typeof request.headers['x-axbridge-app-view'] === 'string' ? { appView: request.headers['x-axbridge-app-view'] } : {}) }),
     ...(options.publication ? { upstreamAuthorization: options.publication.authorization } : {}),
   });
   const appRelay = options.app ? createAppRelay({ origin: options.app.origin }) : undefined;

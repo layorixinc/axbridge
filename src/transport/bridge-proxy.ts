@@ -10,6 +10,8 @@ export interface BridgeGrant {
   expiresAt: number;
   /** Host-assigned principal to forward upstream; the caller's own header is always discarded. */
   principalId?: string;
+  /** Host-minted `<appHost> <grant>` for the app's in-chat view; the caller's own header is always discarded. */
+  appView?: string;
 }
 
 export interface BridgeProxyOptions {
@@ -204,6 +206,7 @@ export function createBridgeProxy(options: BridgeProxyOptions): BridgeProxy {
       }
       if (options.upstreamAuthorization) request.headers.authorization = options.upstreamAuthorization;
       if (grant.principalId) request.headers['x-axbridge-principal'] = grant.principalId;
+      if (grant.appView) request.headers['x-axbridge-app-view'] = grant.appView;
       // Adding a data listener must not drain an already buffered upload before httpxy pipes it.
       request.pause();
       request.on('data', limitBody);

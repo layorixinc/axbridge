@@ -77,7 +77,9 @@ export function createAppGateway(options: AppGatewayOptions): AppGateway {
         const token = options.sessions.redeem(url.searchParams.get('grant') ?? '', appHost);
         if (!token) { reject(403, 'grant_rejected'); return; }
         options.report?.('app_session_started', { bridgeId: id });
-        response.writeHead(302, { location: next, 'cache-control': 'no-store', 'set-cookie': `${APP_SESSION_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=43200` }).end();
+        // partitioned=1: the view runs inside a chat host's sandbox (third-party context), so the cookie must be SameSite=None and partitioned (CHIPS); same binding and lifetime.
+        const site = url.searchParams.get('partitioned') === '1' ? 'SameSite=None; Partitioned' : 'SameSite=Lax';
+        response.writeHead(302, { location: next, 'cache-control': 'no-store', 'set-cookie': `${APP_SESSION_COOKIE}=${token}; Path=/; Secure; HttpOnly; ${site}; Max-Age=43200` }).end();
         return;
       }
       const registration = options.bridges.get(id);

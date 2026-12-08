@@ -103,7 +103,7 @@ export async function createSetupBackend(options: { directory: string; signal: A
    try {
     if (!await store.read()) throw new SetupError(409, 'enrollment_incomplete_remove_profile');
     const assets = await options.assets(h.directory);
-    publication = await openPublication({ policy: record.publication, bearerToken: record.upstreamBearerToken, signal });
+    publication = await openPublication({ policy: record.publication, bearerToken: record.upstreamBearerToken, signal, ...(h.metadata.appOrigin ? { appView: { origin: h.metadata.appOrigin } } : {}) });
     states.set(input.id, { status: 'connecting' });
     const done = (async () => {
      try {

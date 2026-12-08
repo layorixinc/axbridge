@@ -11,12 +11,16 @@ export interface GatewayDependencies {
   readonly members?: BridgeMembership;
   /** Bounded route diagnostics (bridge, status, reason); never request bodies, headers or tokens. */
   readonly report?: (event: string, fields: Record<string, string | number>) => void;
+  /** Mints a short-lived app-view grant for a principal admitted to a bridge (unified-address requests only). */
+  readonly appViews?: { grant(input: { principalId: string; bridgeId: string; appHost: string }): string };
 }
 
 /** Capture one route generation, but recheck authority after async credential verification. */
 export function createBridgeAuthorizer(
   dependencies: GatewayDependencies,
   expected: BindingLease,
+  /** The app hostname when the request arrived at the unified address; grants are minted only then. */
+  appHost?: string,
 ): BridgeProxyOptions['authorize'] {
   return async request => {
     const authorization = request.headers.authorization;
@@ -37,6 +41,7 @@ export function createBridgeAuthorizer(
       expiresAt: credential.expiresAt,
       revoked: AbortSignal.any([credential.revoked, current.invalidated]),
       principalId: credential.principal.id,
+      ...(appHost && dependencies.appViews ? { appView: appHost + ' ' + dependencies.appViews.grant({ principalId: credential.principal.id, bridgeId: expected.binding.bridgeId, appHost }) } : {}),
     };
   };
 }

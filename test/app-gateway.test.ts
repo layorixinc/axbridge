@@ -147,3 +147,16 @@ test('the unified address <bridge>.<zone>/mcp is a bearer route that never consu
     expect((await f.call('nope.agxbridge.test', '/mcp', {}, 'POST')).status).toBe(404);
   } finally { await f.close(); }
 });
+
+test('a partitioned redemption sets a SameSite=None; Partitioned cookie for the chat iframe and still binds to the app host', async () => {
+  const f = await fixture();
+  try {
+    const grant = f.sessions.grant({ principalId: 'owner', bridgeId: 'canvas', appHost: 'canvas.agxbridge.test' });
+    const redeemed = await f.call('canvas.agxbridge.test', `/_axbridge/session?grant=${grant}&partitioned=1&next=%2F%23s`);
+    expect(redeemed.status).toBe(302); expect(redeemed.headers.location).toBe('/#s');
+    const cookie = String(redeemed.headers['set-cookie']![0]);
+    expect(cookie).toMatch(/^__Host-axbridge_app=[A-Za-z0-9_-]+; Path=\/; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age=43200$/);
+    const page = await f.call('canvas.agxbridge.test', '/', { cookie: cookie.split(';')[0]! });
+    expect(page.status).toBe(200);
+  } finally { await f.close(); }
+});

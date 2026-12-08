@@ -10,9 +10,9 @@ afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await c
 async function fixture() {
   const credentialRevoked = new AbortController(), bindingRevoked = new AbortController();
   const streamCancelled = Promise.withResolvers<void>();
-  const state = { contacts: 0, mutations: 0, stream: false };
+  const state: { contacts: number; mutations: number; stream: boolean; lastAppView?: string } = { contacts: 0, mutations: 0, stream: false };
   const origin = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
-    state.contacts++;
+    state.contacts++; state.lastAppView = request.headers.get('x-axbridge-app-view') ?? undefined;
     if (request.headers.get('authorization') !== 'Bearer upstream-private') return new Response(null, { status: 401 });
     if (request.method === 'POST') { state.mutations++; return new Response(null, { status: 204 }); }
     if (state.stream) return new Response(new ReadableStream({
@@ -33,6 +33,7 @@ async function fixture() {
   };
   const credentials = new Map<string, CredentialLease>([['Bearer owner', owner]]);
   let verification: ((presented: PresentedCredential) => Promise<CredentialLease | null>) | undefined;
+  let appViews: { grant(input: { principalId: string; bridgeId: string; appHost: string }): string } | undefined;
   const reports: Array<{ event: string; fields: Record<string, string | number> }> = [];
   const host = await startHostGateway({
     role: 'host', publicOrigin: 'https://gateway.test', listen: { hostname: '127.0.0.1', port: 0 },
@@ -43,6 +44,7 @@ async function fixture() {
     credentials: { verify: async presented => verification ? verification(presented)
       : presented.use === 'agent' ? credentials.get(presented.authorization) ?? null : null },
     report: (event, fields) => { reports.push({ event, fields }); },
+    appViews: { grant: input => appViews ? appViews.grant(input) : 'unset-0123456789abcdef' },
   });
   cleanup.push(() => host.close());
   const url = `http://127.0.0.1:${host.address.port}/b/alpha/mcp`;
@@ -51,6 +53,7 @@ async function fixture() {
     get registration() { return registration; }, set registration(value) { registration = value; },
     get binding() { return binding; }, set binding(value) { binding = value; },
     set verification(value: ((presented: PresentedCredential) => Promise<CredentialLease | null>) | undefined) { verification = value; },
+    set appViews(value: { grant(input: { principalId: string; bridgeId: string; appHost: string }): string } | undefined) { appViews = value; },
   };
 }
 
@@ -198,4 +201,16 @@ test('the unified address alpha.gateway.test/mcp serves the same bridge with its
   expect((await fetch(f.url, { method: 'POST', headers: { ...headers, host: 'alpha.gateway.test' } })).status).toBe(404);
   expect((await fetch(unified, { method: 'POST', headers: { ...appHeaders, host: 'zeta.gateway.test' } })).status).toBe(404);
   expect((await fetch(unified, { method: 'POST', headers: { ...appHeaders, host: 'www.gateway.test' } })).status).toBe(404);
+});
+
+test('an authorized unified-address request carries a per-request app-view grant for its principal; the public-origin form and callers cannot supply one', async () => {
+  const f = await fixture();
+  const minted: Array<{ principalId: string; bridgeId: string; appHost: string }> = [];
+  f.appViews = { grant: input => { minted.push(input); return 'grant-' + minted.length + '-0123456789abcdef'; } };
+  const unified = f.url.replace('/b/alpha/mcp', '/mcp');
+  expect((await fetch(unified, { method: 'POST', headers: { host: 'alpha.gateway.test', authorization: 'Bearer owner', 'x-axbridge-app-view': 'evil.test forged-0123456789abcdef' } })).status).toBe(204);
+  expect(f.state.lastAppView).toBe('alpha.gateway.test grant-1-0123456789abcdef');
+  expect(minted).toEqual([{ principalId: 'owner', bridgeId: 'alpha', appHost: 'alpha.gateway.test' }]);
+  expect((await fetch(f.url, { method: 'POST', headers })).status).toBe(204);
+  expect(f.state.lastAppView).toBeUndefined();
 });

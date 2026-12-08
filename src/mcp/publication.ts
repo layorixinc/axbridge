@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { Client, StreamableHTTPClientTransport, type CallToolResult, type Tool } from '@modelcontextprotocol/client';
 import { McpServer, createMcpHandler, WebStandardStreamableHTTPServerTransport, isLegacyRequest, fromJsonSchema, type AuthInfo } from '@modelcontextprotocol/server';
+import { APP_VIEW_RESOURCE_URI, APP_VIEW_TOOL, AppViewArgumentsSchema, appViewHtml, appViewPath, appViewUrl, parseAppViewHeader } from './app-view';
 import { PublicationSchema, UiMetaSchema, parsePublication, jsonSafe, localEndpoint, type Publication, type PublicationTool, type JsonValue, type UiMeta } from './policy';
 export { PublicationSchema, type Publication } from './policy';
 export type DiscoveredTool = Pick<Tool, 'name' | 'description' | 'inputSchema' | 'outputSchema' | 'annotations'> & { ui?: UiMeta };
@@ -141,7 +142,9 @@ async function httpCall(policy: Publication, tool: PublicationTool, args: Record
 export interface PublicationLimits { idleMs: number; totalMs: number }
 /** Defaults sit inside the 120-second relay/gateway deadlines; progress resets the idle limit, never the total. */
 const DEFAULT_LIMITS: PublicationLimits = { idleMs: 30000, totalMs: 115000 };
-export async function openPublication(options: { policy: Publication; bearerToken?: string; signal: AbortSignal; limits?: PublicationLimits }) {
+export async function openPublication(options: { policy: Publication; bearerToken?: string; signal: AbortSignal; limits?: PublicationLimits;
+  /** Present when the operator approved exposing the app's own web UI: offers open_app_view, which frames the app host using the per-request grant the host gateway supplies. */
+  appView?: { origin: string } }) {
   const policy = parsePublication(structuredClone(options.policy)); credential(options.bearerToken);
   const limits = options.limits ?? DEFAULT_LIMITS;
   if (!Number.isInteger(limits.idleMs) || !Number.isInteger(limits.totalMs) || limits.idleMs < 100 || limits.totalMs < limits.idleMs || limits.totalMs > 115000) throw new Error('invalid_publication_limits');
@@ -156,9 +159,10 @@ export async function openPublication(options: { policy: Publication; bearerToke
   /** Principal identity arrives only through the trusted relay header, never from MCP arguments or session IDs. */
   const principalOf = (authInfo?: { extra?: Record<string, unknown> }) => { const value = authInfo?.extra?.principalId; return typeof value === 'string' && value ? value : undefined; };
   const authFor = (request: Request): { authInfo: AuthInfo } | undefined => {
-    const principalId = request.headers.get('x-axbridge-principal');
-    return principalId ? { authInfo: { token: 'axbridge-relay', clientId: 'axbridge-relay', scopes: [], extra: { principalId } } } : undefined;
+    const principalId = request.headers.get('x-axbridge-principal'), appView = parseAppViewHeader(request.headers.get('x-axbridge-app-view'));
+    return principalId ? { authInfo: { token: 'axbridge-relay', clientId: 'axbridge-relay', scopes: [], extra: { principalId, ...(appView ? { appView } : {}) } } } : undefined;
   };
+  const appViewOf = (authInfo?: { extra?: Record<string, unknown> }) => { const value = authInfo?.extra?.appView; return value && typeof value === 'object' ? value as { appHost: string; grant: string } : undefined; };
   const exchanges = new Set<AbortController>(); let closed = false;
   async function makeServer(requestSignal: AbortSignal, legacy: boolean) {
     const combined = AbortSignal.any([signal, requestSignal]); let upstream: Awaited<ReturnType<typeof sourceClient>> | undefined;
@@ -193,6 +197,24 @@ export async function openPublication(options: { policy: Publication; bearerToke
             } });
           secretFree(result, options.bearerToken); return result;
         } catch { if (callSignal.aborted) throw new Error('tool_call_cancelled'); return errorResult('upstream_call_failed_or_schema_changed'); }
+      });
+    }
+    if (options.appView) {
+      // The app's own UI inside the chat: the host mints a short-lived grant for the calling principal per request; this process only shapes the URL.
+      server.registerTool(APP_VIEW_TOOL, { description: 'Open the application\'s own interactive interface inside the chat (or in a new tab). Use it when the user wants to see or edit the application visually; pass an in-app path such as /#<sessionId> to open a specific view.',
+        inputSchema: AppViewArgumentsSchema, annotations: { readOnlyHint: true }, _meta: { ui: { resourceUri: APP_VIEW_RESOURCE_URI, visibility: ['model', 'app'] } } },
+      async (args, context) => {
+        const view = appViewOf(context.http?.authInfo), path = appViewPath(args.path);
+        if (!view) return errorResult('app_view_unavailable');
+        if (path === null) return errorResult('invalid_app_path');
+        const url = appViewUrl(view.appHost, view.grant, path);
+        return { content: [{ type: 'text', text: `Application view ready at https://${view.appHost}${path} (the link signs the current user in once).` }], structuredContent: { url, appHost: view.appHost }, _meta: { ui: { resourceUri: APP_VIEW_RESOURCE_URI } } };
+      });
+      server.registerResource(APP_VIEW_RESOURCE_URI, APP_VIEW_RESOURCE_URI, { mimeType: UI_MIME }, async (_target, context) => {
+        const view = appViewOf(context.http?.authInfo);
+        if (!view) throw new Error('app_view_unavailable');
+        const ui = { csp: { frameDomains: ['https://' + view.appHost] }, domain: 'https://' + view.appHost, prefersBorder: true };
+        return { contents: [{ uri: APP_VIEW_RESOURCE_URI, mimeType: UI_MIME, text: appViewHtml(view.appHost), _meta: { ui } }] };
       });
     }
     // MCP App views: exactly the ui:// resources that a published, enabled tool references are readable; nothing else upstream is listed or read.

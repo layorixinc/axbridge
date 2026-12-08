@@ -76,6 +76,8 @@ export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket
       hostedResource: embedded.hostedResource, publication, enrollment: enrollmentService, issue: policy.management, ...(config.appHostSuffix ? { appHostSuffix: config.appHostSuffix } : {}) });
     const gateway = await startHostGateway({ role: 'host', publicOrigin: config.publicOrigin, listen: { hostname: '127.0.0.1', port: 0 },
       stateDirectory: state, limits: config.limits, ...(config.appHostSuffix ? { appHostSuffix: config.appHostSuffix } : {}) }, { bridges: hosts.bridges, bindings: native.bindings, credentials: authority, members: credentials.members,
+      // In-chat app views: a 60 s one-time grant per admitted MCP request, redeemed by the view's iframe on the app host.
+      ...(config.appHostSuffix ? { appViews: { grant: input => appSessions.grant(input) } } : {}),
       report: (event, fields) => status(event, { role: 'host', ...fields }) }); resources.push(() => gateway.close());
     let appUrl: string | undefined;
     if (config.appHostSuffix) {
