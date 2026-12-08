@@ -149,3 +149,41 @@ test('MCP calls that keep reporting progress run up to the total limit while sil
     expect(exhausted.isError).toBe(true);
   } finally { await client.close(); await publication.close(); await handler.close(); await app.stop(true); }
 }, 40000);
+
+test('MCP App metadata and ui:// resources pass through only for reviewed tools that opt in; other resources stay hidden', async () => {
+  const html = '<!doctype html><p>view</p>';
+  const handler = createMcpHandler(() => {
+    const server = new McpServer({ name: 'upstream', version: '1' });
+    server.registerTool('board', { description: 'Board', inputSchema: z.object({}), _meta: { ui: { resourceUri: 'ui://upstream/board.html', visibility: ['model', 'app'] } } },
+      async () => ({ content: [{ type: 'text', text: 'ok' }] }));
+    server.registerResource('board-view', 'ui://upstream/board.html', { mimeType: 'text/html;profile=mcp-app', _meta: { ui: { csp: { frameDomains: ['https://app.example'] } } } },
+      async uri => ({ contents: [{ uri: uri.href, mimeType: 'text/html;profile=mcp-app', text: html, _meta: { ui: { csp: { frameDomains: ['https://app.example'] } } } }] }));
+    server.registerResource('secret', 'file:///secret.txt', { mimeType: 'text/plain' }, async uri => ({ contents: [{ uri: uri.href, mimeType: 'text/plain', text: 'private' }] }));
+    server.registerResource('huge', 'ui://upstream/huge.html', { mimeType: 'text/html;profile=mcp-app' }, async uri => ({ contents: [{ uri: uri.href, mimeType: 'text/html;profile=mcp-app', text: 'x'.repeat(2 * 1024 * 1024) }] }));
+    server.registerResource('wrong-type', 'ui://upstream/data.json', { mimeType: 'application/json' }, async uri => ({ contents: [{ uri: uri.href, mimeType: 'application/json', text: '{}' }] }));
+    return server;
+  });
+  const app = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: request => handler.fetch(request) });
+  try {
+    const tools = await discoverTools(app.url.origin + '/mcp', new AbortController().signal);
+    const upstream = tools.find(tool => tool.name === 'board')!;
+    expect(upstream.ui).toEqual({ resourceUri: 'ui://upstream/board.html', visibility: ['model', 'app'] });
+    const base = { description: 'Board', access: 'read' as const, enabled: true, inputSchema: PublicationSchema.shape.tools.element.shape.inputSchema.parse(upstream.inputSchema), mapping: { kind: 'mcp' as const, name: 'board' } };
+    const policy: Publication = { version: 1, mode: 'mcp', endpoint: app.url.origin + '/mcp', allowWrites: false,
+      tools: [{ name: 'board', ...base, ui: { resourceUri: 'ui://upstream/board.html', visibility: ['model', 'app'] } }, { name: 'board_plain', ...base }] };
+    const publication = await openPublication({ policy, signal: new AbortController().signal });
+    const { client } = await connect(publication);
+    try {
+      const listed = (await client.listTools()).tools;
+      expect(listed.find(tool => tool.name === 'board')!._meta).toEqual({ ui: { resourceUri: 'ui://upstream/board.html', visibility: ['model', 'app'] } });
+      expect(listed.find(tool => tool.name === 'board_plain')!._meta?.ui).toBeUndefined();
+      const resources = (await client.listResources()).resources.map(resource => resource.uri);
+      expect(resources).toEqual(['ui://upstream/board.html']);
+      const read = await client.readResource({ uri: 'ui://upstream/board.html' });
+      expect(read.contents).toEqual([{ uri: 'ui://upstream/board.html', mimeType: 'text/html;profile=mcp-app', text: html, _meta: { ui: { csp: { frameDomains: ['https://app.example'] } } } }]);
+      await expect(client.readResource({ uri: 'file:///secret.txt' })).rejects.toThrow();
+      await expect(client.readResource({ uri: 'ui://upstream/huge.html' })).rejects.toThrow();
+      await expect(client.readResource({ uri: 'ui://upstream/data.json' })).rejects.toThrow();
+    } finally { await client.close(); await publication.close(); }
+  } finally { await handler.close(); await app.stop(true); }
+});

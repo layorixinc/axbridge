@@ -51,11 +51,15 @@ const mapping = z.discriminatedUnion('kind', [
 ]);
 /** Principal IDs are host-assigned issuer-qualified identities (JSON tuples), never model-supplied labels. */
 export const principalIdSchema = z.string().min(1).max(1024).refine(value => { try { const parsed = JSON.parse(value); return Array.isArray(parsed) && parsed.length === 2 && parsed.every(part => typeof part === 'string' && part.length > 0); } catch { return false; } });
+export const UiMetaSchema = z.object({ resourceUri: z.string().regex(/^ui:\/\/[^\s]{1,512}$/), visibility: z.array(z.enum(['model', 'app'])).min(1).max(2).optional() }).strict();
+export type UiMeta = z.infer<typeof UiMetaSchema>;
 export const PublicationSchema = z.object({ version: z.literal(1), mode: z.enum(['mcp', 'http']), endpoint: endpointSchema,
   allowWrites: z.boolean(),
   /** No per-principal application context: which records a principal may use is the application's decision, informed by the forwarded principal header. */
   tools: z.array(z.object({ name: identifier, description: z.string().min(1).max(2048),
-    access: z.enum(['read', 'write']), enabled: z.boolean(), inputSchema: objectSchema, outputSchema: objectSchema.optional(), mapping }).strict()).min(1).max(32),
+    access: z.enum(['read', 'write']), enabled: z.boolean(), inputSchema: objectSchema, outputSchema: objectSchema.optional(), mapping,
+    /** MCP Apps view metadata the operator reviewed for this tool (copied from upstream discovery); the ui:// resource is forwarded only when some published tool references it. */
+    ui: UiMetaSchema.optional() }).strict()).min(1).max(32),
 }).strict().superRefine((policy, context) => {
   if (Buffer.byteLength(JSON.stringify(policy), 'utf8') > 49152 || new Set(policy.tools.map(tool => tool.name)).size !== policy.tools.length)
     context.addIssue({ code: 'custom', message: 'Publication capacity or duplicate name' });

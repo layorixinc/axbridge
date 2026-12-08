@@ -1,9 +1,21 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { Client, StreamableHTTPClientTransport, type CallToolResult, type Tool } from '@modelcontextprotocol/client';
 import { McpServer, createMcpHandler, WebStandardStreamableHTTPServerTransport, isLegacyRequest, fromJsonSchema, type AuthInfo } from '@modelcontextprotocol/server';
-import { PublicationSchema, parsePublication, jsonSafe, localEndpoint, type Publication, type PublicationTool, type JsonValue } from './policy';
+import { PublicationSchema, UiMetaSchema, parsePublication, jsonSafe, localEndpoint, type Publication, type PublicationTool, type JsonValue, type UiMeta } from './policy';
 export { PublicationSchema, type Publication } from './policy';
-export type DiscoveredTool = Pick<Tool, 'name' | 'description' | 'inputSchema' | 'outputSchema' | 'annotations'>;
+export type DiscoveredTool = Pick<Tool, 'name' | 'description' | 'inputSchema' | 'outputSchema' | 'annotations'> & { ui?: UiMeta };
+const UI_MIME = 'text/html;profile=mcp-app', MAX_UI_RESOURCE = 1024 * 1024;
+/** Only the standard MCP Apps tool metadata is carried; every other upstream _meta key is dropped. */
+/** Resource-level MCP Apps metadata (csp/permissions/domain/prefersBorder): the standard `ui` object only, bounded. */
+function uiResourceMeta(meta: unknown): { ui: Record<string, unknown> } | undefined {
+  const ui = meta && typeof meta === 'object' ? (meta as { ui?: unknown }).ui : undefined;
+  if (!ui || typeof ui !== 'object' || Array.isArray(ui) || Buffer.byteLength(JSON.stringify(ui), 'utf8') > 8192) return undefined;
+  return { ui: ui as Record<string, unknown> };
+}
+function uiMetaOf(meta: unknown): UiMeta | undefined {
+  const candidate = meta && typeof meta === 'object' ? (meta as { ui?: unknown }).ui : undefined;
+  const parsed = UiMetaSchema.safeParse(candidate); return parsed.success ? parsed.data : undefined;
+}
 const MAX_BODY = 65536, MAX_RESPONSE = 1024 * 1024, MAX_SESSIONS = 16;
 const canonical = (value: unknown): string => JSON.stringify(value && typeof value === 'object'
   ? Array.isArray(value) ? value.map(item => JSON.parse(canonical(item))) : Object.fromEntries(Object.keys(value).sort().map(key => [key, JSON.parse(canonical((value as Record<string, unknown>)[key]))])) : value);
@@ -65,7 +77,8 @@ async function listing(client: Client, signal: AbortSignal, token?: string): Pro
   const result = await client.listTools(undefined, { signal, timeout: 10000, cacheMode: 'bypass' });
   if (result.tools.length > 32 || new Set(result.tools.map(tool => tool.name)).size !== result.tools.length) throw new Error('upstream_tool_capacity');
   const tools = result.tools.map(tool => ({ name: tool.name, ...(tool.description ? { description: tool.description } : {}),
-    inputSchema: tool.inputSchema, ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}), ...(tool.annotations ? { annotations: tool.annotations } : {}) }));
+    inputSchema: tool.inputSchema, ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}), ...(tool.annotations ? { annotations: tool.annotations } : {}),
+    ...(uiMetaOf(tool._meta) ? { ui: uiMetaOf(tool._meta) } : {}) }));
   secretFree(tools, token); return tools;
 }
 export async function discoverTools(endpoint: string, signal: AbortSignal, bearerToken?: string): Promise<DiscoveredTool[]> {
@@ -162,7 +175,8 @@ export async function openPublication(options: { policy: Publication; bearerToke
     for (const tool of policy.tools) {
       if (!tool.enabled || (tool.access === 'write' && !policy.allowWrites)) continue;
       server.registerTool(tool.name, { description: tool.description, inputSchema: fromJsonSchema<Record<string, unknown>>(tool.inputSchema),
-        ...(tool.outputSchema ? { outputSchema: fromJsonSchema(tool.outputSchema) } : {}), annotations: { readOnlyHint: tool.access === 'read' } },
+        ...(tool.outputSchema ? { outputSchema: fromJsonSchema(tool.outputSchema) } : {}), annotations: { readOnlyHint: tool.access === 'read' },
+        ...(tool.ui ? { _meta: { ui: tool.ui } } : {}) },
       async (args, context) => {
         if (closed || !tool.enabled || (tool.access === 'write' && !policy.allowWrites)) return errorResult('tool_forbidden');
         const callSignal = AbortSignal.any([signal, context.mcpReq.signal, AbortSignal.timeout(limits.totalMs)]);
@@ -179,6 +193,20 @@ export async function openPublication(options: { policy: Publication; bearerToke
             } });
           secretFree(result, options.bearerToken); return result;
         } catch { if (callSignal.aborted) throw new Error('tool_call_cancelled'); return errorResult('upstream_call_failed_or_schema_changed'); }
+      });
+    }
+    // MCP App views: exactly the ui:// resources that a published, enabled tool references are readable; nothing else upstream is listed or read.
+    const views = new Set(policy.tools.filter(tool => tool.enabled && (tool.access !== 'write' || policy.allowWrites) && tool.ui).map(tool => tool.ui!.resourceUri));
+    if (upstream && views.size) {
+      const source = upstream;
+      for (const uri of views) server.registerResource(uri, uri, { mimeType: UI_MIME }, async (target, context) => {
+        const callSignal = AbortSignal.any([signal, context.mcpReq.signal, AbortSignal.timeout(limits.idleMs)]);
+        const read = await source.client.readResource({ uri: target.href }, { signal: callSignal, timeout: limits.idleMs });
+        const contents = read.contents.filter(content => content.uri === target.href && content.mimeType === UI_MIME && typeof (content as { text?: unknown }).text === 'string');
+        if (contents.length !== 1 || Buffer.byteLength((contents[0] as { text: string }).text, 'utf8') > MAX_UI_RESOURCE) throw new Error('ui_resource_rejected');
+        const content = contents[0] as { uri: string; mimeType: string; text: string; _meta?: unknown };
+        const result = { contents: [{ uri: content.uri, mimeType: UI_MIME, text: content.text, ...(uiResourceMeta(content._meta) ? { _meta: uiResourceMeta(content._meta) } : {}) }] };
+        secretFree(result, options.bearerToken); return result;
       });
     }
     return server;
