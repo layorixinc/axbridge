@@ -2,7 +2,7 @@
 
 **Publish a local web app or MCP server as an authenticated remote MCP service for Claude, ChatGPT and other agents — without opening inbound ports.**
 
-[User guide](https://layorixinc.github.io/axbridge/) · [Step-by-step walkthrough with screenshots](https://layorixinc.github.io/axbridge/guide) · [Limits](https://layorixinc.github.io/axbridge/limits) · [Architecture and evidence](ARCHITECTURE.md) · npm: [`@layorixinc/axbridge`](https://www.npmjs.com/package/@layorixinc/axbridge) · Example app: [axcanvas](https://github.com/layorixinc/axcanvas)
+[User guide](https://layorixinc.github.io/axbridge/) · [Step-by-step walkthrough with screenshots](https://layorixinc.github.io/axbridge/guide) · [Limits](https://layorixinc.github.io/axbridge/limits) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Architecture and evidence](ARCHITECTURE.md) · npm: [`@layorixinc/axbridge`](https://www.npmjs.com/package/@layorixinc/axbridge) · Example app: [axcanvas](https://github.com/layorixinc/axcanvas)
 
 ## What it does
 
