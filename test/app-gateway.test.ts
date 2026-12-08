@@ -47,7 +47,9 @@ async function fixture() {
   const reports: Array<Record<string, unknown>> = [];
   const mcpSeen: Array<{ host: string; url: string; cookie: string | undefined }> = [];
   const gateway = createAppGateway({ publicOrigin: PUBLIC, appHostSuffix: SUFFIX, sessions,
-    mcp: { resource: PUBLIC + '/mcp', authorizationServer: PUBLIC + '/auth', scopes: ['bridge:access'], async handle(request, response) {
+    mcp: { resource: PUBLIC + '/mcp', authorizationServer: PUBLIC + '/auth', scopes: ['bridge:access'],
+      authorizationMetadata: async () => Response.json({ issuer: PUBLIC + '/auth', authorization_endpoint: PUBLIC + '/auth/oauth2/authorize' }),
+      async handle(request, response) {
       mcpSeen.push({ host: request.headers.host ?? '', url: request.url ?? '', cookie: request.headers.cookie });
       response.writeHead(401, { 'www-authenticate': 'Bearer resource_metadata="https://canvas.agxbridge.test/.well-known/oauth-protected-resource/mcp", scope="bridge:access"' }).end();
     } },
@@ -145,6 +147,22 @@ test('the unified address <bridge>.<zone>/mcp is a bearer route that never consu
     expect(JSON.parse(metadata.body)).toEqual({ resource: PUBLIC + '/mcp', authorization_servers: [PUBLIC + '/auth'], scopes_supported: ['bridge:access'], bearer_methods_supported: ['header'] });
     expect((await f.call('dark.agxbridge.test', '/.well-known/oauth-protected-resource/mcp')).status).toBe(404);
     expect((await f.call('nope.agxbridge.test', '/mcp', {}, 'POST')).status).toBe(404);
+  } finally { await f.close(); }
+});
+
+test('an app host answers root OAuth discovery for agents as JSON, never as a login redirect', async () => {
+  const f = await fixture();
+  try {
+    const prm = await f.call('canvas.agxbridge.test', '/.well-known/oauth-protected-resource');
+    expect(prm.status).toBe(200);
+    expect(JSON.parse(prm.body)).toEqual({ resource: PUBLIC + '/mcp', authorization_servers: [PUBLIC + '/auth'], scopes_supported: ['bridge:access'], bearer_methods_supported: ['header'] });
+    for (const path of ['/.well-known/oauth-authorization-server', '/.well-known/openid-configuration']) {
+      const as = await f.call('canvas.agxbridge.test', path);
+      expect(as.status).toBe(200);
+      expect(JSON.parse(as.body).issuer).toBe(PUBLIC + '/auth');
+    }
+    expect((await f.call('canvas.agxbridge.test', '/.well-known/oauth-authorization-server', {}, 'POST')).status).toBe(405);
+    expect((await f.call('dark.agxbridge.test', '/.well-known/oauth-protected-resource')).status).toBe(404);
   } finally { await f.close(); }
 });
 

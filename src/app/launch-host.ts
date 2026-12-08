@@ -82,7 +82,8 @@ export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket
     let appUrl: string | undefined;
     if (config.appHostSuffix) {
       const appGateway = createAppGateway({ publicOrigin: config.publicOrigin, appHostSuffix: config.appHostSuffix, sessions: appSessions, bridges: hosts.bridges, bindings: native.bindings,
-        mcp: { handle: (request, response) => gateway.handle(request, response), resource: embedded.hostedResource, authorizationServer: embedded.identity.issuer, scopes: HOSTED_SCOPES },
+        mcp: { handle: (request, response) => gateway.handle(request, response), resource: embedded.hostedResource, authorizationServer: embedded.identity.issuer, scopes: HOSTED_SCOPES,
+          authorizationMetadata: () => embedded.identity.handler(new Request(embedded.identity.issuer + '/.well-known/oauth-authorization-server')) },
         members: credentials.members, limits: config.limits, report: (event, fields) => status(event, { role: 'host', ...fields }) });
       const appServer = createServer((request, response) => { void appGateway.handle(request, response); });
       await new Promise<void>((resolve, reject) => { appServer.once('error', reject); appServer.listen(0, '127.0.0.1', resolve); });

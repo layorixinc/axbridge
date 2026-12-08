@@ -12,7 +12,11 @@ export const APP_SESSION_PATH = '/_axbridge/session';
 export interface AppGatewayOptions {
   publicOrigin: string;
   /** Serves the unified MCP address `https://<bridge>.<suffix>/mcp` (bearer, never cookies) and its protected-resource metadata. */
-  mcp?: { handle(request: IncomingMessage, response: ServerResponse): Promise<void>; resource: string; authorizationServer: string; scopes: readonly string[] };
+  mcp?: {
+    handle(request: IncomingMessage, response: ServerResponse): Promise<void>; resource: string; authorizationServer: string; scopes: readonly string[];
+    /** The issuer's own authorization-server metadata, served unchanged on app hosts for clients that probe the server origin. */
+    authorizationMetadata(): Promise<Response>;
+  };
   appHostSuffix: string;
   sessions: AppSessions;
   bridges: BridgeCatalog;
@@ -62,12 +66,22 @@ export function createAppGateway(options: AppGatewayOptions): AppGateway {
       if (raw.includes('#') || raw.length > 8192) { reject(400, 'bad_path'); return; }
       const path = raw.split('?')[0]!, appHost = host.split(':')[0]!;
       const url = new URL(raw, 'http://app.invalid');
-      if (options.mcp && path === '/.well-known/oauth-protected-resource/mcp') {
+      // Agent discovery (RFC 9728 path-suffixed and root forms, RFC 8414/OIDC metadata): always JSON, never cookies or a login redirect.
+      if (options.mcp && (path === '/.well-known/oauth-protected-resource/mcp' || path === '/.well-known/oauth-protected-resource')) {
         if (request.method !== 'GET') { reject(405, 'method'); return; }
         const registration = options.bridges.get(id);
         if (!registration || registration.desiredState !== 'published') { reject(404, 'bridge_unknown'); return; }
         response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
           .end(JSON.stringify({ resource: options.mcp.resource, authorization_servers: [options.mcp.authorizationServer], scopes_supported: options.mcp.scopes, bearer_methods_supported: ['header'] }));
+        return;
+      }
+      if (options.mcp && (path === '/.well-known/oauth-authorization-server' || path === '/.well-known/openid-configuration')) {
+        if (request.method !== 'GET') { reject(405, 'method'); return; }
+        const registration = options.bridges.get(id);
+        if (!registration || registration.desiredState !== 'published') { reject(404, 'bridge_unknown'); return; }
+        const metadata = await options.mcp.authorizationMetadata();
+        if (!metadata.ok) { await metadata.body?.cancel(); reject(502, 'metadata_unavailable'); return; }
+        response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(await metadata.text());
         return;
       }
       if (path === APP_SESSION_PATH) {
