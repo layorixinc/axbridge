@@ -14,6 +14,8 @@ export interface FrpHookOptions {
   requestTimeoutMs: number;
   /** Bounded operational diagnostics (reason codes and generations only). */
   report?(event: 'heartbeat_denied', fields: { op: string; reason: string; generations: string }): void;
+  /** Bounded operational diagnostics for refused logins (reason only; never the presented token). */
+  report?(event: 'login_denied', fields: { reason: string }): void;
 }
 export interface FrpHookServer {
   readonly url: string;
@@ -105,13 +107,14 @@ export function startFrpHookServer(options: FrpHookOptions): FrpHookServer {
           const content = loginSchema.parse(parsed.content);
           const credential = await options.credentials.verify({ use: 'connector', token: content.privilege_key });
           guard();
-          if (!live(credential)) return denied;
+          const refuse = (reason: string) => { options.report?.('login_denied', { reason }); return denied; };
+          if (!live(credential)) return refuse(credential ? 'presented_expired_or_revoked' : 'presented_invalid');
           for (const session of sessions.values()) if (!authentic(session.credential)) remove(session);
           const requested = content.run_id ? sessions.get(content.run_id) : undefined;
-          if (requested && requested.credential.credentialId !== credential.credentialId) return denied;
+          if (requested && requested.credential.credentialId !== credential.credentialId) return refuse('run_id_mismatch');
           const previous = byCredential.get(credential.credentialId);
-          if (previous && previous.credential.principal.id !== credential.principal.id) return denied;
-          if (!previous && sessions.size >= options.maxSessions) return denied;
+          if (previous && previous.credential.principal.id !== credential.principal.id) return refuse('principal_mismatch');
+          if (!previous && sessions.size >= options.maxSessions) return refuse('too_many_sessions');
           const runId = previous?.runId ?? crypto.randomUUID().replaceAll('-', '');
           if (previous) remove(previous);
           const session: Session = {
