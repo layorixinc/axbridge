@@ -12,7 +12,7 @@ title: Overview
 | **Connector** | The PC where the app runs (can be the host PC) | Opens an outbound, authenticated connection to the host and forwards approved calls to the app on `127.0.0.1` |
 | **App** | Same PC as the connector | Your MCP server, HTTP API or axcanvas. Unchanged. |
 
-A **bridge** is one published app. It has a name (`alpha`, `notes`, …), a public MCP URL `https://<host>/b/<name>/mcp`, and exactly one enrolled connector at a time.
+A **bridge** is one published app. It has a name (`alpha`, `notes`, …), a public address `https://<name>.<zone>/mcp` (agents) and `https://<name>.<zone>/` (people) — or `https://<host>/b/<name>/mcp` without an app zone —, and exactly one enrolled connector at a time.
 
 ## What axbridge decides, and what it does not
 

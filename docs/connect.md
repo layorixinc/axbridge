@@ -54,7 +54,7 @@ The table has one row per tool: a checkbox, the upstream name (expand it for the
 1. Tick **I reviewed this destination and enabled tools, and authorize publication**.
 2. Paste the enrollment token, enter a new vault passphrase twice.
 3. **Enroll and save** – the profile appears under **Saved profiles** as `registered`. The connector is not running yet.
-4. Click **Start**. Within a few seconds the status becomes `ready · generation 1`. From then on the bridge URL `https://<host>/b/<name>/mcp` serves the enabled tools.
+4. Click **Start**. Within a few seconds the status becomes `ready · generation 1`. From then on the bridge address `https://<name>.<zone>/mcp` (or `https://<host>/b/<name>/mcp` without an app zone) serves the enabled tools.
 
 The host, tunnel, endpoint and type of a saved profile cannot be changed; create a new profile instead. Editing the tool selection stops the publication and needs an explicit **Start** again.
 

@@ -12,7 +12,7 @@ Sign in at `https://<host>/auth/login`, then open `https://<host>/auth/access`. 
 
 | Value | Where it comes from |
 |---|---|
-| MCP server URL | `https://<host>/b/<bridge>/mcp` |
+| MCP server URL | `https://<bridge>.<zone>/mcp` (or `https://<host>/b/<bridge>/mcp` without an app zone) |
 | OAuth client ID | `/auth/access` (one for Claude, one for OpenAI) |
 | Client secret | none (public client, PKCE) |
 | Scopes | `bridge:access offline_access` |

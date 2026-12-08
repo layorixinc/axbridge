@@ -112,7 +112,7 @@ Back in the owner console the bridge badge is **Ready**.
 
 ![Bridge ready](images/owner-bridge-ready.png)
 
-The bridge is now live at `https://agxbridge.ai/b/axcanvas/mcp`. Keep the `setup` window open (closing it stops the connector).
+The bridge is now live at `https://axcanvas.agxbridge.ai/mcp` (agents) and `https://axcanvas.agxbridge.ai/` (people); the legacy form `https://axcanvas.agxbridge.ai/mcp` also works. Keep the `setup` window open (closing it stops the connector).
 
 ## 6. Connect Claude (web)
 
