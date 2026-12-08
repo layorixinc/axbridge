@@ -25,8 +25,8 @@ export function appViewPath(value: string | undefined): string | null {
 
 /** Claude's sandbox host for a server URL (first 32 hex of SHA-256 + .claudemcpcontent.com); the site's frame-ancestors must list it and https://claude.ai. */
 export function claudeSandboxHost(serverUrl: string): string { return createHash('sha256').update(serverUrl, 'utf8').digest('hex').slice(0, 32) + '.claudemcpcontent.com'; }
-/** ChatGPT's generated widget origin for a server URL. */
-export function chatgptSandboxHost(serverUrl: string): string { return 'mcp-endpoint-' + createHash('sha256').update(serverUrl, 'utf8').digest('hex').slice(0, 32) + '.web-sandbox.oaiusercontent.com'; }
+/** ChatGPT sandboxes an app view under its declared ui.domain: dots become dashes beneath web-sandbox.oaiusercontent.com (observed live). */
+export function chatgptSandboxHost(serverUrl: string): string { return claudeSandboxHost(serverUrl).replaceAll('.', '-') + '.web-sandbox.oaiusercontent.com'; }
 /** Resource-level MCP Apps metadata for the shell: nested-frame origin, Claude's stable sandbox host as ui.domain. */
 export function appViewResourceMeta(appHost: string) {
   return { ui: { csp: { frameDomains: ['https://' + appHost] }, domain: claudeSandboxHost('https://' + appHost + '/mcp'), prefersBorder: true } };
