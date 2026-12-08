@@ -178,3 +178,28 @@ test('a partitioned redemption sets a SameSite=None; Partitioned cookie for the 
     expect(page.status).toBe(200);
   } finally { await f.close(); }
 });
+
+test('a chat re-rendering its view replays a spent grant: a live app session continues to the app, otherwise a readable expiry page, never a blank 403', async () => {
+  const f = await fixture();
+  try {
+    const grant = f.sessions.grant({ principalId: 'owner', bridgeId: 'canvas', appHost: 'canvas.agxbridge.test' });
+    const path = `/_axbridge/session?grant=${grant}&partitioned=1&next=%2F%23s`;
+    const cookie = String((await f.call('canvas.agxbridge.test', path)).headers['set-cookie']![0]).split(';')[0]!;
+    // Same frame partition, same spent grant: the existing session for this app host and bridge is reused; no new cookie is minted.
+    const reload = await f.call('canvas.agxbridge.test', path, { cookie });
+    expect(reload.status).toBe(302); expect(reload.headers.location).toBe('/#s'); expect(reload.headers['set-cookie']).toBeUndefined();
+    // No session (or another app host's / bridge's session): explained in the frame, still refused.
+    for (const headers of [{}, { cookie: '__Host-axbridge_app=forged' }] as Array<Record<string, string>>) {
+      const expired = await f.call('canvas.agxbridge.test', path, headers);
+      expect(expired.status).toBe(403);
+      expect(expired.headers['content-type']).toMatch(/^text\/html/);
+      expect(expired.body).toContain('Ask the assistant to open the view again');
+      expect(expired.headers['content-security-policy']).toContain("default-src 'none'");
+    }
+    const other = f.sessions.grant({ principalId: 'member-b', bridgeId: 'other', appHost: 'other.agxbridge.test' });
+    const otherCookie = String((await f.call('other.agxbridge.test', `/_axbridge/session?grant=${other}&next=%2F`)).headers['set-cookie']![0]).split(';')[0]!;
+    expect((await f.call('canvas.agxbridge.test', path, { cookie: otherCookie })).status).toBe(403);
+    // A spent grant never redirects off the app host.
+    expect((await f.call('canvas.agxbridge.test', `/_axbridge/session?grant=${grant}&next=https%3A%2F%2Fevil.test`, { cookie })).status).toBe(400);
+  } finally { await f.close(); }
+});

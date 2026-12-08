@@ -29,6 +29,10 @@ export interface AppGateway { handle(request: IncomingMessage, response: ServerR
 
 /** Local path only: no scheme, authority or protocol-relative form. */
 export function isLocalNext(value: string): boolean { return /^\/(?!\/)[^\s]*$/.test(value) && !value.includes('\\') && value.length <= 2048; }
+/** Static, script-free page for a spent or unknown view grant without a live session (it is shown inside the chat's frame). */
+const EXPIRED_VIEW_PAGE = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>View link expired</title></head>'
+  + '<body style="margin:0;padding:24px;font:14px/1.5 system-ui,sans-serif;background:#111;color:#ddd">'
+  + '<p><strong>This view link has expired.</strong> Ask the assistant to open the view again, or use "Open in a new tab" above.</p></body></html>';
 
 function cookieValue(header: string | undefined, name: string): { value: string | null; rest: string } {
   if (!header) return { value: null, rest: '' };
@@ -89,7 +93,21 @@ export function createAppGateway(options: AppGatewayOptions): AppGateway {
         const next = url.searchParams.get('next') ?? '/';
         if (!isLocalNext(next)) { reject(400, 'bad_next'); return; }
         const token = options.sessions.redeem(url.searchParams.get('grant') ?? '', appHost);
-        if (!token) { reject(403, 'grant_rejected'); return; }
+        if (!token) {
+          // Chat hosts replay the stored tool result when they re-render a view, so the frame presents a spent grant again.
+          // A live session already bound to this app host and bridge continues as it is; nothing new is minted.
+          const existing = cookieValue(request.headers.cookie, APP_SESSION_COOKIE).value;
+          const live = existing ? options.sessions.lookup(existing) : null;
+          if (live && live.appHost === appHost && live.bridgeId === id) {
+            options.report?.('app_session_reused', { bridgeId: id });
+            response.writeHead(302, { location: next, 'cache-control': 'no-store' }).end();
+            return;
+          }
+          options.report?.('app_rejected', { status: 403, reason: 'grant_rejected', bridgeId: id, method: 'GET' });
+          response.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'", 'x-content-type-options': 'nosniff' })
+            .end(EXPIRED_VIEW_PAGE);
+          return;
+        }
         options.report?.('app_session_started', { bridgeId: id });
         // partitioned=1: the view runs inside a chat host's sandbox (third-party context), so the cookie must be SameSite=None and partitioned (CHIPS); same binding and lifetime.
         const site = url.searchParams.get('partitioned') === '1' ? 'SameSite=None; Partitioned' : 'SameSite=Lax';
