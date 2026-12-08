@@ -207,7 +207,8 @@ test('a publication with an approved app origin offers open_app_view whose view 
       expect(listed._meta).toEqual({ ui: { resourceUri: 'ui://axbridge/app-view.html', visibility: ['model', 'app'] } });
       const result = await client.callTool({ name: 'open_app_view', arguments: { path: '/#session-1' } });
       expect(result.isError).toBeFalsy();
-      expect(result.structuredContent).toEqual({ url: 'https://canvas.agxbridge.test/_axbridge/session?grant=g-one-0123456789abcdef&partitioned=1&next=%2F%23session-1', appHost: 'canvas.agxbridge.test' });
+      // The frame redeems the one-time grant; the new-tab link must never reuse it (it would already be spent): it is the plain app address, signed in like any browser visit.
+      expect(result.structuredContent).toEqual({ url: 'https://canvas.agxbridge.test/_axbridge/session?grant=g-one-0123456789abcdef&partitioned=1&next=%2F%23session-1', openUrl: 'https://canvas.agxbridge.test/#session-1', appHost: 'canvas.agxbridge.test' });
       expect(result._meta).toEqual({ ui: { resourceUri: 'ui://axbridge/app-view.html' } });
       const view = await client.readResource({ uri: 'ui://axbridge/app-view.html' });
       const content = view.contents[0] as { mimeType: string; text: string; _meta?: unknown };
@@ -216,7 +217,7 @@ test('a publication with an approved app origin offers open_app_view whose view 
       expect(claudeSandboxHost('https://example.com/mcp')).toBe('c3d80a4ed901ee05b21755a88273b4a4.claudemcpcontent.com'); // value documented by Claude
       // ChatGPT frames the view under the declared ui.domain (observed live for axcanvas.agxbridge.ai).
       expect(chatgptSandboxHost('https://axcanvas.agxbridge.ai/mcp')).toBe('55863aff8e70c00cfef88446f8fbb076-claudemcpcontent-com.web-sandbox.oaiusercontent.com');
-      expect(content.text).toContain("createElement('iframe')"); expect(content.text).toContain('ui/open-link'); expect(content.text).not.toContain('g-one-0123456789abcdef'); // the grant travels in the tool result, never in the shared shell
+      expect(content.text).toContain("createElement('iframe')"); expect(content.text).toContain('ui/open-link'); expect(content.text).toContain('data.openUrl'); expect(content.text).not.toContain('g-one-0123456789abcdef'); // the grant travels in the tool result, never in the shared shell
       // Paths outside the app (other origins, protocol-relative) are refused.
       expect((await client.callTool({ name: 'open_app_view', arguments: { path: 'https://evil.test/' } })).isError).toBe(true);
     } finally { await client.close(); }

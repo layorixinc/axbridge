@@ -207,8 +207,9 @@ export async function openPublication(options: { policy: Publication; bearerToke
         const view = appViewOf(context.http?.authInfo), path = appViewPath(args.path);
         if (!view) return errorResult('app_view_unavailable');
         if (path === null) return errorResult('invalid_app_path');
-        const url = appViewUrl(view.appHost, view.grant, path);
-        return { content: [{ type: 'text', text: `Application view ready at https://${view.appHost}${path} (the link signs the current user in once).` }], structuredContent: { url, appHost: view.appHost }, _meta: { ui: { resourceUri: APP_VIEW_RESOURCE_URI } } };
+        // url: one-time grant the in-chat frame redeems; openUrl: plain app address for a new tab (normal sign-in, never a spent grant).
+        const url = appViewUrl(view.appHost, view.grant, path), openUrl = `https://${view.appHost}${path}`;
+        return { content: [{ type: 'text', text: `Application view ready at ${openUrl} (the in-chat view signs the current user in once).` }], structuredContent: { url, openUrl, appHost: view.appHost }, _meta: { ui: { resourceUri: APP_VIEW_RESOURCE_URI } } };
       });
       server.registerResource(APP_VIEW_RESOURCE_URI, APP_VIEW_RESOURCE_URI, { mimeType: UI_MIME }, async (_target, context) => {
         const view = appViewOf(context.http?.authInfo);

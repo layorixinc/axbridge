@@ -63,7 +63,7 @@ axcanvas's own error bodies pass through as structured tool errors: a stale `gra
 
 ## Showing the app inside Claude and ChatGPT
 
-When the wizard profile has **Also expose this app's own web UI** ticked and the host has an app zone (for example `agxbridge.ai`), the bridge adds a read-only `open_app_view` tool. Claude and ChatGPT render it as an MCP App: a small view page whose frame loads the app's public address (`https://<bridge>.<zone>/…`) with a one-time sign-in for the calling user. If the frame cannot load, the view shows **Open in a new tab**.
+When the wizard profile has **Also expose this app's own web UI** ticked and the host has an app zone (for example `agxbridge.ai`), the bridge adds a read-only `open_app_view` tool. Claude and ChatGPT render it as an MCP App: a small view page whose frame loads the app's public address (`https://<bridge>.<zone>/…`) with a one-time sign-in for the calling user. The view also shows **Open in a new tab**: it opens the plain app address (no grant, since the frame already spent it), which goes through the normal app sign-in on the host.
 
 The app must allow the chat sandboxes to frame it. For axcanvas, set `AXCANVAS_FRAME_ANCESTORS` before starting it. The sandbox hosts depend on the MCP address; for `https://axcanvas.agxbridge.ai/mcp` they are:
 

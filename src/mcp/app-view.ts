@@ -59,8 +59,10 @@ let allowedFrames;
 const frameAllowed = () => !Array.isArray(allowedFrames) || allowedFrames.some(entry => entry === origin || (entry.startsWith('https://*.') && origin.endsWith(entry.slice(9))));
 function render(data) {
   const url = data && typeof data.url === 'string' && data.url.startsWith(origin + '/') ? data.url : null;
-  if (!url) { status.textContent = 'The view did not receive an app address.'; return; }
-  open.href = url; open.hidden = false;
+  const link = data && typeof data.openUrl === 'string' && data.openUrl.startsWith(origin + '/') ? data.openUrl : null;
+  if (!url || !link) { status.textContent = 'The view did not receive an app address.'; return; }
+  // The frame spends the one-time grant; the new tab opens the plain address and signs in normally.
+  open.href = link; open.hidden = false;
   if (!frameAllowed()) { status.textContent = 'This chat does not allow embedding the app here; open it in a new tab.'; return; }
   const iframe = document.createElement('iframe'); iframe.src = url; iframe.allow = 'clipboard-write'; iframe.referrerPolicy = 'no-referrer';
   frame.replaceChildren(iframe); status.textContent = 'If the app does not appear, open it in a new tab.';
