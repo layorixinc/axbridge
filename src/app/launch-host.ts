@@ -21,6 +21,7 @@ import { bridgeIdFromAppHost } from '../bridge/model';
 import { credentialPrincipalId } from '../identity/records';
 import { createAppGateway } from '../gateway/app';
 import { createAppSessions } from '../gateway/app-sessions';
+import { HOSTED_SCOPES } from '../identity/hosted-contracts';
 
 export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket, initialize: boolean, signal: AbortSignal) {
   const resources: Array<() => unknown | Promise<unknown>> = [];
@@ -74,11 +75,12 @@ export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket
     ownerManagement = createOwnerManagement({ publicOrigin: config.publicOrigin, bridgeIds: () => hosts.bridges.list(policy.ownerPrincipal).map(bridge => bridge.id),
       hostedResource: embedded.hostedResource, publication, enrollment: enrollmentService, issue: policy.management, ...(config.appHostSuffix ? { appHostSuffix: config.appHostSuffix } : {}) });
     const gateway = await startHostGateway({ role: 'host', publicOrigin: config.publicOrigin, listen: { hostname: '127.0.0.1', port: 0 },
-      stateDirectory: state, limits: config.limits }, { bridges: hosts.bridges, bindings: native.bindings, credentials: authority, members: credentials.members,
+      stateDirectory: state, limits: config.limits, ...(config.appHostSuffix ? { appHostSuffix: config.appHostSuffix } : {}) }, { bridges: hosts.bridges, bindings: native.bindings, credentials: authority, members: credentials.members,
       report: (event, fields) => status(event, { role: 'host', ...fields }) }); resources.push(() => gateway.close());
     let appUrl: string | undefined;
     if (config.appHostSuffix) {
       const appGateway = createAppGateway({ publicOrigin: config.publicOrigin, appHostSuffix: config.appHostSuffix, sessions: appSessions, bridges: hosts.bridges, bindings: native.bindings,
+        mcp: { handle: (request, response) => gateway.handle(request, response), resource: embedded.hostedResource, authorizationServer: embedded.identity.issuer, scopes: HOSTED_SCOPES },
         members: credentials.members, limits: config.limits, report: (event, fields) => status(event, { role: 'host', ...fields }) });
       const appServer = createServer((request, response) => { void appGateway.handle(request, response); });
       await new Promise<void>((resolve, reject) => { appServer.once('error', reject); appServer.listen(0, '127.0.0.1', resolve); });

@@ -36,7 +36,7 @@ async function fixture() {
   const reports: Array<{ event: string; fields: Record<string, string | number> }> = [];
   const host = await startHostGateway({
     role: 'host', publicOrigin: 'https://gateway.test', listen: { hostname: '127.0.0.1', port: 0 },
-    stateDirectory: '.', limits: { maxConcurrent: 4, maxBodyBytes: 4096, maxDurationMs: 5000 },
+    stateDirectory: '.', limits: { maxConcurrent: 4, maxBodyBytes: 4096, maxDurationMs: 5000 }, appHostSuffix: 'gateway.test',
   }, {
     bridges: { get: id => id === 'alpha' ? registration : null },
     bindings: { get: id => id === 'alpha' ? binding : null },
@@ -179,4 +179,23 @@ test('the gateway replaces any caller-supplied principal header with the authori
   f.binding = { ...f.binding!, binding: { ...f.binding!.binding, generation: 3, forwardPort: echo.port!, upstream: `http://127.0.0.1:${echo.port}/mcp` }, upstreamAuthorization: undefined };
   expect((await fetch(f.url, { headers: { ...headers, 'x-axbridge-principal': 'forged' } })).status).toBe(200);
   expect(seen).toEqual(['owner']);
+});
+
+test('the unified address alpha.gateway.test/mcp serves the same bridge with its own origin checks and resource metadata', async () => {
+  const f = await fixture();
+  const appHeaders = { host: 'alpha.gateway.test', authorization: 'Bearer owner' };
+  const unified = f.url.replace('/b/alpha/mcp', '/mcp');
+  const ok = await fetch(unified, { method: 'POST', headers: appHeaders });
+  expect(ok.status).toBe(204); expect(f.state.mutations).toBe(1);
+  const anonymous = await fetch(unified, { method: 'POST', headers: { host: 'alpha.gateway.test' } });
+  expect(anonymous.status).toBe(401);
+  expect(anonymous.headers.get('www-authenticate')).toBe('Bearer resource_metadata="https://alpha.gateway.test/.well-known/oauth-protected-resource/mcp", scope="bridge:access"');
+  // A browser Origin from the public origin is foreign to the app address; same-origin app requests pass.
+  const foreign = await fetch(unified, { method: 'POST', headers: { ...appHeaders, origin: 'https://gateway.test' } }); expect(foreign.status).toBe(403);
+  const same = await fetch(unified, { method: 'POST', headers: { ...appHeaders, origin: 'https://alpha.gateway.test' } }); expect(same.status).toBe(204);
+  // The public-origin form keeps working beside it, and app hosts only expose /mcp.
+  expect((await fetch(f.url, { method: 'POST', headers })).status).toBe(204);
+  expect((await fetch(f.url, { method: 'POST', headers: { ...headers, host: 'alpha.gateway.test' } })).status).toBe(404);
+  expect((await fetch(unified, { method: 'POST', headers: { ...appHeaders, host: 'zeta.gateway.test' } })).status).toBe(404);
+  expect((await fetch(unified, { method: 'POST', headers: { ...appHeaders, host: 'www.gateway.test' } })).status).toBe(404);
 });

@@ -11,6 +11,8 @@ export const APP_SESSION_PATH = '/_axbridge/session';
 
 export interface AppGatewayOptions {
   publicOrigin: string;
+  /** Serves the unified MCP address `https://<bridge>.<suffix>/mcp` (bearer, never cookies) and its protected-resource metadata. */
+  mcp?: { handle(request: IncomingMessage, response: ServerResponse): Promise<void>; resource: string; authorizationServer: string; scopes: readonly string[] };
   appHostSuffix: string;
   sessions: AppSessions;
   bridges: BridgeCatalog;
@@ -60,6 +62,14 @@ export function createAppGateway(options: AppGatewayOptions): AppGateway {
       if (raw.includes('#') || raw.length > 8192) { reject(400, 'bad_path'); return; }
       const path = raw.split('?')[0]!, appHost = host.split(':')[0]!;
       const url = new URL(raw, 'http://app.invalid');
+      if (options.mcp && path === '/.well-known/oauth-protected-resource/mcp') {
+        if (request.method !== 'GET') { reject(405, 'method'); return; }
+        const registration = options.bridges.get(id);
+        if (!registration || registration.desiredState !== 'published') { reject(404, 'bridge_unknown'); return; }
+        response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+          .end(JSON.stringify({ resource: options.mcp.resource, authorization_servers: [options.mcp.authorizationServer], scopes_supported: options.mcp.scopes, bearer_methods_supported: ['header'] }));
+        return;
+      }
       if (path === APP_SESSION_PATH) {
         if (request.method !== 'GET') { reject(405, 'method'); return; }
         const next = url.searchParams.get('next') ?? '/';
@@ -72,6 +82,11 @@ export function createAppGateway(options: AppGatewayOptions): AppGateway {
       }
       const registration = options.bridges.get(id);
       if (!registration) { reject(404, 'bridge_unknown'); return; }
+      if (options.mcp && (path === '/mcp' || path === '/mcp/cancel')) {
+        // Agent traffic: bearer-authenticated by the bridge proxy; app-host cookies are never consulted or forwarded here.
+        delete request.headers.cookie;
+        await options.mcp.handle(request, response); return;
+      }
       const cookie = cookieValue(request.headers.cookie, APP_SESSION_COOKIE);
       const session = cookie.value ? options.sessions.lookup(cookie.value) : null;
       if (!session || session.appHost !== appHost || session.bridgeId !== id) {

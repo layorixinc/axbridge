@@ -195,3 +195,13 @@ test('a retiring proxy may heart-beat with its enrollment successor credential b
   f.reservationRevoked.abort();
   expect((await ping('a2')).reject).toBe(true);
 });
+
+test('a renewed credential (new id, same principal) may resume its own run ID; another principal still cannot', async () => {
+  const f = await fixture(), first = await f.login();
+  // Renewal: the connector presents a successor credential of the same principal while frpc reconnects with the run ID it already holds.
+  f.credentials.set('a2', { ...f.a, credentialId: 'credential-a2', revoked: new AbortController().signal });
+  const resumed = await f.post('Login', { privilege_key: 'a2', run_id: first.run_id, user: 'untrusted-user' });
+  expect(resumed.reject).toBe(false); expect(resumed.content!.run_id).toBe(first.run_id);
+  const stolen = await f.post('Login', { privilege_key: 'b', run_id: first.run_id, user: 'untrusted-user' });
+  expect(stolen.reject).toBe(true);
+});

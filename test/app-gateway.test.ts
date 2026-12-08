@@ -45,7 +45,12 @@ async function fixture() {
   const lease: BindingLease = { binding: { bridgeId: 'canvas', connectorId: 'c1', bridgeRevision: 1, generation: 1, forwardPort: relayPort, upstream: `http://127.0.0.1:${relayPort}/mcp` }, invalidated: invalidated.signal, upstreamAuthorization: relaySecret };
   const sessions = createAppSessions({ grantTtlMs: 60_000, sessionTtlMs: 3_600_000 });
   const reports: Array<Record<string, unknown>> = [];
+  const mcpSeen: Array<{ host: string; url: string; cookie: string | undefined }> = [];
   const gateway = createAppGateway({ publicOrigin: PUBLIC, appHostSuffix: SUFFIX, sessions,
+    mcp: { resource: PUBLIC + '/mcp', authorizationServer: PUBLIC + '/auth', scopes: ['bridge:access'], async handle(request, response) {
+      mcpSeen.push({ host: request.headers.host ?? '', url: request.url ?? '', cookie: request.headers.cookie });
+      response.writeHead(401, { 'www-authenticate': 'Bearer resource_metadata="https://canvas.agxbridge.test/.well-known/oauth-protected-resource/mcp", scope="bridge:access"' }).end();
+    } },
     bridges: { get: (id: string) => registrations.get(id), isTombstoned: () => false } as never,
     bindings: { get: (id: string) => id === 'canvas' ? lease : null } as never,
     members: { isMember: (bridgeId, principal) => bridgeId === 'other' && principal === 'member-b' },
@@ -58,7 +63,7 @@ async function fixture() {
     const req = httpRequest({ host: '127.0.0.1', port, path, method, headers: { host, ...headers } }, res => { let body = ''; res.on('data', c => body += c); res.on('end', () => resolve({ status: res.statusCode!, headers: res.headers, body })); });
     req.on('error', reject); req.end();
   });
-  return { call, seen, sessions, registrations, invalidated, reports, async close() { gateway.close(); front.close(); relayServer.close(); await app.stop(true); } };
+  return { call, seen, mcpSeen, sessions, registrations, invalidated, reports, async close() { gateway.close(); front.close(); relayServer.close(); await app.stop(true); } };
 }
 
 test('an app request without a session redirects to the public origin login for exactly that app host and path', async () => {
@@ -123,5 +128,22 @@ test('grants expire, bind to their app host, and next must be a local path', asy
       const r = await f.call('canvas.agxbridge.test', `/_axbridge/session?grant=${g}&next=${encodeURIComponent(next)}`);
       expect(r.status).toBe(400);
     }
+  } finally { await f.close(); }
+});
+
+test('the unified address <bridge>.<zone>/mcp is a bearer route that never consults app cookies and advertises the host resource metadata', async () => {
+  const f = await fixture();
+  try {
+    const grant = f.sessions.grant({ principalId: 'owner', bridgeId: 'canvas', appHost: 'canvas.agxbridge.test' });
+    const token = String((await f.call('canvas.agxbridge.test', `/_axbridge/session?grant=${grant}&next=/`)).headers['set-cookie']![0]).split(';')[0]!;
+    // A browser session cookie grants nothing on /mcp: the request reaches the MCP handler without the cookie and is answered by it.
+    const viaCookie = await f.call('canvas.agxbridge.test', '/mcp', { cookie: token }, 'POST');
+    expect(viaCookie.status).toBe(401); expect(viaCookie.headers['www-authenticate']).toBe('Bearer resource_metadata="https://canvas.agxbridge.test/.well-known/oauth-protected-resource/mcp", scope="bridge:access"');
+    expect(f.mcpSeen).toEqual([{ host: 'canvas.agxbridge.test', url: '/mcp', cookie: undefined }]);
+    const metadata = await f.call('canvas.agxbridge.test', '/.well-known/oauth-protected-resource/mcp');
+    expect(metadata.status).toBe(200);
+    expect(JSON.parse(metadata.body)).toEqual({ resource: PUBLIC + '/mcp', authorization_servers: [PUBLIC + '/auth'], scopes_supported: ['bridge:access'], bearer_methods_supported: ['header'] });
+    expect((await f.call('dark.agxbridge.test', '/.well-known/oauth-protected-resource/mcp')).status).toBe(404);
+    expect((await f.call('nope.agxbridge.test', '/mcp', {}, 'POST')).status).toBe(404);
   } finally { await f.close(); }
 });

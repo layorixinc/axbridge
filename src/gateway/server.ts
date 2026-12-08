@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { bridgePath, isBridgeId } from '../bridge/model';
+import { bridgeIdFromAppHost, bridgePath, isBridgeId } from '../bridge/model';
 import type { BindingLease } from '../bridge/ports';
 import type { RouteLimits } from '../config/host';
 import { createBridgeProxy, type BridgeProxy } from '../transport/bridge-proxy';
@@ -22,6 +22,8 @@ export function createGateway(
   publicOrigin: string,
   limits: RouteLimits,
   dependencies: GatewayDependencies,
+  /** When set, `https://<bridge>.<suffix>/mcp` is the unified bridge address, served beside the public-origin `/b/<bridge>/mcp` form. */
+  appHostSuffix?: string,
 ): Gateway {
   const routes = new Map<string, Route>(), draining = new Set<Route>();
   let closed = false;
@@ -37,10 +39,10 @@ export function createGateway(
     const timer = setInterval(() => { if (route.proxy.activeRequests === 0 || !draining.has(route)) { clearInterval(timer); if (draining.has(route)) retire(route); } }, 250);
     timer.unref();
   };
-  const remove = (id: string) => {
-    const route = routes.get(id);
+  const remove = (key: string) => {
+    const route = routes.get(key);
     if (!route) return;
-    routes.delete(id);
+    routes.delete(key);
     retire(route);
   };
   return {
@@ -51,33 +53,36 @@ export function createGateway(
     },
     async handle(request, response) {
       const path = (request.url ?? '').split('?')[0];
-      const match = /^\/b\/([^/]+)\/mcp(?:\/cancel)?$/.exec(path);
-      const id = match && isBridgeId(match[1]) ? match[1] : undefined;
+      const appId = appHostSuffix ? bridgeIdFromAppHost(request.headers.host ?? '', appHostSuffix) : null;
+      const match = appId ? (/^\/mcp(?:\/cancel)?$/.test(path) ? [path, appId] : null) : /^\/b\/([^/]+)\/mcp(?:\/cancel)?$/.exec(path);
+      const id = match && isBridgeId(match[1]!) ? match[1] : undefined;
+      // Routes are keyed per address form: the two forms differ in origin/path checks and resource metadata, so each gets its own proxy.
+      const routeKey = appId ? 'app:' + id : id, routeOrigin = appId ? 'https://' + (request.headers.host ?? '').split(':')[0] : publicOrigin, routePath = appId ? '/mcp' : id ? bridgePath(id) : '';
       const reject = (status: number, reason: string) => {
         dependencies.report?.('route_rejected', { status, reason, ...(id ? { bridgeId: id } : {}), method: request.method ?? '' });
         response.writeHead(status, { 'cache-control': 'no-store', connection: 'close' }).end();
       };
       if (closed) { reject(503, 'gateway_closed'); return; }
-      if (!id) { reject(404, 'not_a_bridge_path'); return; }
+      if (!id || !routeKey) { reject(404, 'not_a_bridge_path'); return; }
       try {
         const registration = dependencies.bridges.get(id);
         const lease = dependencies.bindings.get(id);
         if (!registration || registration.desiredState !== 'published') {
-          remove(id); reject(registration ? 410 : 404, registration ? 'bridge_unpublished' : 'bridge_unknown'); return;
+          remove(routeKey); reject(registration ? 410 : 404, registration ? 'bridge_unpublished' : 'bridge_unknown'); return;
         }
         if (!lease || lease.invalidated.aborted || lease.binding.bridgeId !== id
             || lease.binding.connectorId !== registration.connectorId
             || lease.binding.bridgeRevision !== registration.revision) {
-          remove(id); reject(503, !lease ? 'connector_not_bound' : lease.invalidated.aborted ? 'binding_invalidated' : 'binding_stale'); return;
+          remove(routeKey); reject(503, !lease ? 'connector_not_bound' : lease.invalidated.aborted ? 'binding_invalidated' : 'binding_stale'); return;
         }
-        let route = routes.get(id);
+        let route = routes.get(routeKey!);
         if (route && (route.lease.invalidated !== lease.invalidated
             || route.lease.binding.generation !== lease.binding.generation
             || route.lease.binding.bridgeRevision !== lease.binding.bridgeRevision
             || route.lease.binding.forwardPort !== lease.binding.forwardPort
             || route.lease.binding.upstream !== lease.binding.upstream
             || route.lease.upstreamAuthorization !== lease.upstreamAuthorization)) {
-          routes.delete(id); route.lease.invalidated.removeEventListener('abort', route.invalidated);
+          routes.delete(routeKey!); route.lease.invalidated.removeEventListener('abort', route.invalidated);
           const previous = route; route = undefined;
           if (previous.lease.invalidated.aborted) retire(previous);
           else { previous.lease.invalidated.addEventListener('abort', () => retire(previous), { once: true }); drain(previous); }
@@ -86,16 +91,16 @@ export function createGateway(
           const target = new URL(lease.binding.upstream);
           if (Number(target.port) !== lease.binding.forwardPort) throw new Error('Binding port does not match assignment');
           const proxy = createBridgeProxy({
-            publicOrigin, publicPath: bridgePath(id), upstream: lease.binding.upstream,
+            publicOrigin: routeOrigin, publicPath: routePath, upstream: lease.binding.upstream,
             upstreamAuthorization: lease.upstreamAuthorization,
-            resourceMetadataUrl: publicOrigin + '/.well-known/oauth-protected-resource' + bridgePath(id),
+            resourceMetadataUrl: routeOrigin + '/.well-known/oauth-protected-resource' + routePath,
             ...limits, authorize: createBridgeAuthorizer(dependencies, lease),
             report: (event, fields) => dependencies.report?.(event, { bridgeId: id, generation: lease.binding.generation, ...fields }),
           });
-          route = { lease, proxy, invalidated: () => remove(id) };
-          routes.set(id, route);
+          route = { lease, proxy, invalidated: () => remove(routeKey) };
+          routes.set(routeKey!, route);
           lease.invalidated.addEventListener('abort', route.invalidated, { once: true });
-          if (lease.invalidated.aborted) { remove(id); reject(503, 'binding_invalidated'); return; }
+          if (lease.invalidated.aborted) { remove(routeKey); reject(503, 'binding_invalidated'); return; }
         }
         await route.proxy.handle(request, response);
       } catch {

@@ -13,6 +13,8 @@ export const HostConfigSchema = z.object({
   listen: z.object({ hostname: z.enum(['127.0.0.1', '::1']), port: z.number().int().min(0).max(65535) }).strict(),
   stateDirectory: z.string().min(1),
   limits: RouteLimitsSchema,
+  /** Zone of unified bridge addresses (`https://<bridge>.<suffix>/mcp`); absent means public-origin paths only. */
+  appHostSuffix: z.string().max(253).optional(),
 }).strict();
 
 export type HostConfig = z.infer<typeof HostConfigSchema>;

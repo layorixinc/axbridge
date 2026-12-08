@@ -111,8 +111,9 @@ export function startFrpHookServer(options: FrpHookOptions): FrpHookServer {
           if (!live(credential)) return refuse(credential ? 'presented_expired_or_revoked' : 'presented_invalid');
           for (const session of sessions.values()) if (!authentic(session.credential)) remove(session);
           const requested = content.run_id ? sessions.get(content.run_id) : undefined;
-          if (requested && requested.credential.credentialId !== credential.credentialId) return refuse('run_id_mismatch');
-          const previous = byCredential.get(credential.credentialId);
+          // A renewed credential of the same principal may resume its run ID (frpc reconnects after renewal); another principal cannot.
+          if (requested && requested.credential.principal.id !== credential.principal.id) return refuse('run_id_mismatch');
+          const previous = requested ?? byCredential.get(credential.credentialId);
           if (previous && previous.credential.principal.id !== credential.principal.id) return refuse('principal_mismatch');
           if (!previous && sessions.size >= options.maxSessions) return refuse('too_many_sessions');
           const runId = previous?.runId ?? crypto.randomUUID().replaceAll('-', '');
