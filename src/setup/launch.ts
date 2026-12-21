@@ -11,15 +11,34 @@ import { shutdownInput } from '../cli/input';
 import { defaultSetupDirectory } from '../config/home';
 import { ensureNativeRelease } from '../runtime/native-release';
 import { consentToNativeDownload } from '../cli/native-consent';
-export function parseSetupCommand(args: string[]) {
+import type { SetupServiceMode } from './service';
+const USAGE = 'Expected setup [--directory <private-path>] [--config <source-asset-config>] [--no-open] | setup [--directory <path>] --protect-unlock|--unprotect-unlock --profile <name> | --install-service logon|startup | --uninstall-service | --service';
+/** Service modes are exclusive and take no secrets: a passphrase is only ever typed into the interactive console. */
+export function parseSetupCommand(args: string[]): { openBrowser: boolean; directory?: string; config?: string } | { mode: SetupServiceMode; directory?: string; profile?: string; install?: 'logon' | 'startup' } {
  const { values, positionals } = parseArgs({ args, strict: true, allowPositionals: true,
-  options: { directory: { type: 'string' }, config: { type: 'string' }, 'no-open': { type: 'boolean' } } });
- if (positionals.length > 1 || (positionals.length === 1 && positionals[0] !== 'setup')) throw new Error('Expected setup [--directory <private-path>] [--config <source-asset-config>] [--no-open]');
- return { openBrowser: !values['no-open'], ...(values.directory ? { directory: values.directory } : {}), ...(values.config ? { config: values.config } : {}) };
+  options: { directory: { type: 'string' }, config: { type: 'string' }, 'no-open': { type: 'boolean' }, profile: { type: 'string' },
+   'protect-unlock': { type: 'boolean' }, 'unprotect-unlock': { type: 'boolean' }, 'install-service': { type: 'string' }, 'uninstall-service': { type: 'boolean' },
+   service: { type: 'boolean' }, 'service-child': { type: 'boolean' } } });
+ if (positionals.length > 1 || (positionals.length === 1 && positionals[0] !== 'setup')) throw new Error(USAGE);
+ const modes = (['protect-unlock', 'unprotect-unlock', 'install-service', 'uninstall-service', 'service', 'service-child'] as const).filter(mode => values[mode] !== undefined && values[mode] !== false);
+ if (modes.length > 1) throw new Error(USAGE);
+ const mode = modes[0];
+ if (!mode) {
+  if (values.profile !== undefined) throw new Error(USAGE);
+  return { openBrowser: !values['no-open'], ...(values.directory ? { directory: values.directory } : {}), ...(values.config ? { config: values.config } : {}) };
+ }
+ if (values['no-open'] || values.config !== undefined) throw new Error(USAGE);
+ const needsProfile = mode === 'protect-unlock' || mode === 'unprotect-unlock';
+ if (needsProfile !== (values.profile !== undefined) || (values.profile !== undefined && !values.profile.trim())) throw new Error(USAGE);
+ const install = values['install-service'];
+ if (mode === 'install-service' && install !== 'logon' && install !== 'startup') throw new Error('--install-service requires logon or startup');
+ return { mode, ...(values.directory ? { directory: values.directory } : {}), ...(values.profile ? { profile: values.profile } : {}), ...(mode === 'install-service' ? { install: install as 'logon' | 'startup' } : {}) };
 }
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
 export async function launchSetup(args: string[]) {
- const command = parseSetupCommand(args);
+ const parsed = parseSetupCommand(args);
+ if ('mode' in parsed) { const { runSetupServiceCommand } = await import('./service'); await runSetupServiceCommand({ ...parsed, directory: resolve(parsed.directory ?? defaultSetupDirectory()) }); return; }
+ const command = parsed;
  let template: ConnectorLaunchConfig | undefined;
  if (command.config) { const config = await readLaunchConfig(command.config); if (config.role !== 'connector') throw new Error('Source setup requires connector asset configuration'); template = config; }
  if (!template?.asset) await ensureNativeRelease({ consent: consentToNativeDownload, report: (event, fields) => process.stdout.write(JSON.stringify({ event, role: 'setup', ...fields }) + '\n') });

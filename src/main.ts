@@ -29,6 +29,7 @@ async function run(args: string[]) {
   if (args.length === 1 && args[0] === '--help') {
     process.stdout.write('axbridge CLI (bunx @layorixinc/axbridge; Windows, Linux, macOS)\n' +
       '  setup [--directory <private-path>] [--no-open] (default when no arguments; profiles under ~/.axbridge/setup)\n' +
+      '  setup [--directory <private-path>] --protect-unlock|--unprotect-unlock --profile <name> | --install-service logon|startup | --uninstall-service (Windows connector service)\n' +
       '  host|connector [--config <private-json-path>] [--init] [--secrets-stdin] (default ~/.axbridge/host.json or connector.json)\n' +
       '  host [--config <path>] --protect-unlock | --install-service logon|startup | --uninstall-service | --service\n' +
       '  --version | --licenses\n' +

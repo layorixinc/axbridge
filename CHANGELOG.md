@@ -4,6 +4,7 @@ All notable changes to `@layorixinc/axbridge`. Versions are published to npm fro
 
 ## Unreleased
 
+- Connector service mode on Windows: `setup --protect-unlock --profile <name>` stores a profile passphrase machine-bound, and `setup --install-service logon|startup` runs every protected profile from a Scheduled Task without the setup window. Failed profiles restart with backoff independently; `--uninstall-service` and `--unprotect-unlock` undo it.
 - Connector access no longer ends after a fixed 24 hours (bridges went 503 one day after enrollment). New host setting `identity.connectorGrantDays`: default 90 days, `0` for no end until revoked.
 - Owner console shows **Connector access until** for each enrollment, marks the last 7 days, and **Extend access** restarts the period; it also revives a connector whose access already ended, without re-enrolling.
 
@@ -48,7 +49,7 @@ All notable changes to `@layorixinc/axbridge`. Versions are published to npm fro
 
 - Verified clients: Claude web and ChatGPT in Chrome. Not tested: Safari/iOS, Claude Desktop, mobile apps, Codex Cloud.
 - Owner plus members on one host; not a multi-tenant service.
-- Unattended service mode is Windows-only; on Linux and macOS the host runs in the foreground.
+- Unattended service mode (host and connector) is Windows-only; on Linux and macOS both run in the foreground.
 - In-chat view sessions are kept in host memory and end when the host restarts.
 - No built-in backup of host state; losing the vault passphrase means initializing again.
 - Anyone admitted to a bridge can use the published app's whole UI, including writes the app allows.

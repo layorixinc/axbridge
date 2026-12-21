@@ -7,7 +7,7 @@ title: Operate
 ## What keeps running
 
 - The **host** process (terminal or Scheduled Task) on the host PC.
-- The **connector** process (`bunx @layorixinc/axbridge setup` left running, with the profile started) on the app's PC.
+- The **connector** on the app's PC: either `bunx @layorixinc/axbridge setup` left running with the profile started, or the connector service (below).
 - Your **app**.
 - Your tunnel (for example Cloudflare Tunnel's own service).
 
@@ -43,6 +43,20 @@ bunx @layorixinc/axbridge host --uninstall-service          # stops and removes 
 ```
 
 The task's supervisor restarts the host child after a crash with backoff and logs status to `<state>\service.log`. To run in a terminal instead, stop the task first; the two modes refuse to run at the same time.
+
+## Connector service (Windows)
+
+Run saved profiles without keeping the setup window open:
+
+```powershell
+# Close the setup window first (the service and the wizard cannot run at the same time).
+bunx @layorixinc/axbridge setup --protect-unlock --profile axcanvas   # asks the profile passphrase; stores it machine-bound (DPAPI)
+bunx @layorixinc/axbridge setup --install-service logon               # starts every protected profile at your sign-in
+bunx @layorixinc/axbridge setup --uninstall-service                   # stops and removes the task; profiles stay as they are
+bunx @layorixinc/axbridge setup --unprotect-unlock --profile axcanvas # the service no longer starts this profile
+```
+
+The service starts only profiles that were enrolled in the wizard and protected here. A profile whose connection fails is restarted after 2/4/8/16/30 seconds without affecting the others; a crash of the whole service is restarted by its supervisor. Status goes to `%USERPROFILE%\.axbridge\setup\service.log`. To change a profile in the wizard, stop the task (Task Scheduler, or `--uninstall-service`), edit, then install or start it again. `startup` mode (runs without signing in) needs an elevated console to register.
 
 ## Console diagnostics
 

@@ -1089,3 +1089,13 @@ Design:
 - Owner extension: `POST /owner/enrollments/<id>/extend {version:1}` (owner session, same-origin, bridge-scoped manage permission) sets the grant end to now plus the current setting, or no end when it is 0. Only `registered` enrollments of a still-matching bridge can be extended; revoked, failed or unknown ones refuse. Extending an expired grant is allowed: the stopped connector recovers on its next start without a new enrollment, and local endpoint approval is untouched.
 - The owner console shows each enrollment's access end (or "no limit"), marks ends within 7 days or already past, and offers Extend.
 - Compatibility: the connector parses the renewal receipt strictly, so the receipt is unchanged; the grant end is shown only in the owner console. Stored enrollments keep their numeric grant end; `null` is accepted only from this version on.
+
+## Connector service mode design (0.3.4)
+
+Goal: saved connector profiles keep running without the setup window, like `host --service`. Windows only (Task Scheduler + DPAPI), the same boundary as the host service.
+
+- `setup --protect-unlock --profile <name or id>`: interactive console only. Reads the profile passphrase (hidden), verifies it by opening that profile, then stores it machine-bound (DPAPI LocalMachine + private entropy) inside the profile directory. `--unprotect-unlock --profile …` deletes that material so the service no longer starts the profile.
+- `setup --install-service logon|startup` registers one Scheduled Task per setup directory (`axbridge-setup-<hash>`), refusing when no profile has protected unlock material. `--uninstall-service` removes it.
+- `setup --service`: in-process supervisor that relaunches `setup --service-child` with bounded backoff (same as the host). The child opens the setup directory headless (no browser server, no bootstrap), unlocks each protected profile and starts it. A profile whose connection ends in failure is restarted after 2/4/8/16/30-second backoff, reset after a minute of uptime; other profiles are unaffected. A profile that cannot be unlocked is reported and skipped.
+- The service holds the setup directory's exclusive lock, so the browser wizard refuses with `setup_already_running` while it runs: stop the task (or uninstall the service) to edit profiles, then start it again. Status events go to a bounded private `service.log` in the setup directory; no passphrases, tokens or payloads.
+- Local endpoint approval is unchanged: the service only starts profiles that were approved and enrolled in the wizard.

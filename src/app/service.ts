@@ -92,15 +92,15 @@ if ($task) { if ($task.State -eq 'Running') { Stop-ScheduledTask -TaskName $r.na
 export function windowsArgument(value: string) { return '"' + value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, '$1$1') + '"'; }
 /** logon: AtLogOn + Interactive (owner session, no elevation). startup: AtStartup + S4U (no interactive session needed; registration requires an elevated console). Restart on failure.
  *  Re-running replaces the task definition; a running task is stopped first and started again afterwards so the new executable/arguments take effect. */
-export async function installService(input: { state: string; executable: string; args: readonly string[]; mode: 'logon' | 'startup'; run?: typeof powershell }) {
-  const name = serviceTaskName(input.state), run = input.run ?? powershell;
+export async function installService(input: { state: string; executable: string; args: readonly string[]; mode: 'logon' | 'startup'; name?: string; run?: typeof powershell }) {
+  const name = input.name ?? serviceTaskName(input.state), run = input.run ?? powershell;
   let result: string;
   try { result = await run(registerScript, { name, mode: input.mode, executable: input.executable, arguments: input.args.map(windowsArgument).join(' '), workingDirectory: input.state }); }
   catch (error) { throw new Error(input.mode === 'startup' ? 'Registering the startup (S4U) task needs an elevated Administrator console; use logon mode otherwise. ' + (error as Error).message : (error as Error).message); }
   return { name, mode: input.mode, ...JSON.parse(result) as { logonType: string; runLevel: string; state: string; wasRunning: boolean; restarted: boolean } };
 }
-export async function uninstallService(state: string) {
-  const name = serviceTaskName(state);
+export async function uninstallService(state: string, taskName?: string) {
+  const name = taskName ?? serviceTaskName(state);
   return { name, ...JSON.parse(await powershell(unregisterScript, { name })) as { removed: boolean } };
 }
 
