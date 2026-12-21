@@ -5,6 +5,9 @@ All notable changes to `@layorixinc/axbridge`. Versions are published to npm fro
 ## Unreleased
 
 - Connector service mode on Windows: `setup --protect-unlock --profile <name>` stores a profile passphrase machine-bound, and `setup --install-service logon|startup` runs every protected profile from a Scheduled Task without the setup window. Failed profiles restart with backoff independently; `--uninstall-service` and `--unprotect-unlock` undo it.
+
+## 0.3.3 — 2026-12-21
+
 - Connector access no longer ends after a fixed 24 hours (bridges went 503 one day after enrollment). New host setting `identity.connectorGrantDays`: default 90 days, `0` for no end until revoked.
 - Owner console shows **Connector access until** for each enrollment, marks the last 7 days, and **Extend access** restarts the period; it also revives a connector whose access already ended, without re-enrolling.
 
