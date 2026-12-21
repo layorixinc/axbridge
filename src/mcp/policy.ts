@@ -3,11 +3,12 @@ import * as z from 'zod/v4';
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 const forbidden = new Set(['__proto__', 'prototype', 'constructor']);
 export const identifier = z.string().regex(/^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/).refine(value => !forbidden.has(value));
-export function jsonSafe(value: unknown, schema = false): boolean {
+/** maxValues bounds operator-supplied policy and schemas; upstream results are already byte-bounded and pass a larger limit. */
+export function jsonSafe(value: unknown, schema = false, maxValues = 4096): boolean {
   const pending: Array<{ value: unknown; depth: number }> = [{ value, depth: 0 }], seen = new Set<object>();
   let count = 0;
   while (pending.length) {
-    const item = pending.pop()!; if (++count > 4096 || item.depth > 24) return false;
+    const item = pending.pop()!; if (++count > maxValues || item.depth > 24) return false;
     const current = item.value;
     if (current === null || typeof current === 'boolean' || typeof current === 'string') continue;
     if (typeof current === 'number') { if (!Number.isFinite(current)) return false; continue; }

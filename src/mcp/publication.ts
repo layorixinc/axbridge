@@ -131,7 +131,8 @@ async function httpCall(policy: Publication, tool: PublicationTool, args: Record
     const text = await limitedText(response);
     let value: unknown = text;
     if (response.headers.get('content-type')?.split(';')[0]?.trim() === 'application/json') value = JSON.parse(text);
-    if (!jsonSafe(value)) return errorResult('upstream_result_rejected');
+    // The body is already capped at MAX_RESPONSE bytes, which also caps its value count; depth and key checks still apply.
+    if (!jsonSafe(value, false, MAX_RESPONSE)) return errorResult('upstream_result_rejected');
     const result: CallToolResult = { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }], structuredContent: value,
       ...(response.ok ? {} : { isError: true }) };
     if (!response.ok && typeof value === 'string') return errorResult('upstream_http_' + response.status);
