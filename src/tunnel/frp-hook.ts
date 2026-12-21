@@ -60,6 +60,12 @@ function authentic(credential: CredentialLease | null): credential is ConnectorL
 function live(credential: CredentialLease | null): credential is ConnectorLease {
   return authentic(credential) && credential.expiresAt > Date.now();
 }
+/** A live frpc rotates its session to the newest credential on every 1 s heartbeat; a session still holding a credential
+ * this long past expiry belongs to a process that is gone and must not keep its slot. */
+const STALE_SESSION_MS = 60_000;
+function stale(credential: CredentialLease): boolean {
+  return !authentic(credential) || credential.expiresAt + STALE_SESSION_MS <= Date.now();
+}
 
 /** Private native callback listener. It never issues credentials or declares a binding ready. */
 export function startFrpHookServer(options: FrpHookOptions): FrpHookServer {
@@ -109,7 +115,7 @@ export function startFrpHookServer(options: FrpHookOptions): FrpHookServer {
           guard();
           const refuse = (reason: string) => { options.report?.('login_denied', { reason }); return denied; };
           if (!live(credential)) return refuse(credential ? 'presented_expired_or_revoked' : 'presented_invalid');
-          for (const session of sessions.values()) if (!authentic(session.credential)) remove(session);
+          for (const session of sessions.values()) if (stale(session.credential)) remove(session);
           const requested = content.run_id ? sessions.get(content.run_id) : undefined;
           // A renewed credential of the same principal may resume its run ID (frpc reconnects after renewal); another principal cannot.
           if (requested && requested.credential.principal.id !== credential.principal.id) return refuse('run_id_mismatch');

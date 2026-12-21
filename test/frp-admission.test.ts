@@ -205,3 +205,21 @@ test('a renewed credential (new id, same principal) may resume its own run ID; a
   const stolen = await f.post('Login', { privilege_key: 'b', run_id: first.run_id, user: 'untrusted-user' });
   expect(stolen.reject).toBe(true);
 });
+
+test('logins of renewed credentials do not accumulate: sessions whose credential has long expired free their slot', async () => {
+  // Every renewal logs in with a new credential; a live frpc keeps its own session fresh through Ping rotation.
+  // Observed live: after ~10 h of 10-minute renewals the host refused every login (too_many_sessions) and frpc exited.
+  const f = await fixture(2);
+  const mint = (id: string, expiresAt: number): CredentialLease => ({ ...f.a, credentialId: id, expiresAt, revoked: new AbortController().signal });
+  f.credentials.set('old-1', mint('old-1', Date.now() + 60_000)); f.credentials.set('old-2', mint('old-2', Date.now() + 60_000));
+  await f.login('old-1'); await f.login('old-2');
+  // Both credentials expired long ago (no rotation: those frpc processes are gone).
+  for (const id of ['old-1', 'old-2']) (f.credentials.get(id) as { expiresAt: number }).expiresAt = Date.now() - 120_000;
+  f.credentials.set('fresh', mint('fresh', Date.now() + 60_000));
+  await f.login('fresh');
+  // A session whose credential expired only moments ago (a heartbeat may still rotate it) keeps its slot.
+  f.credentials.set('recent', mint('recent', Date.now() + 60_000)); await f.login('recent');
+  (f.credentials.get('recent') as { expiresAt: number }).expiresAt = Date.now() - 1_000;
+  f.credentials.set('third', mint('third', Date.now() + 60_000));
+  expect((await f.post('Login', { privilege_key: 'third', run_id: '', user: 'untrusted-user' })).reject).toBe(true);
+});

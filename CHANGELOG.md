@@ -4,6 +4,7 @@ All notable changes to `@layorixinc/axbridge`. Versions are published to npm fro
 
 ## Unreleased
 
+- The host no longer stops accepting connectors after running for many hours. Each connector renewal opened a new tunnel login that was never cleaned up; after about 60 (around 10 hours at the default 10-minute token lifetime) every login was refused and the connector exited with `native_exited`. Logins whose credential expired more than a minute ago now free their slot.
 - Large tool results are no longer refused as `upstream_result_rejected` just for containing more than 4,096 JSON values (axcanvas `feedback_read` with review snapshots hit this at ~7,000 values / 124 KB). Results stay bounded by the 1 MiB size limit and the depth/key checks.
 - API keys can be created without expiry: **Expires in** `0` (or `ttlDays: 0`) means never; the access page shows "never" and revocation still ends the key immediately.
 - Connector service mode on Windows: `setup --protect-unlock --profile <name>` stores a profile passphrase machine-bound, and `setup --install-service logon|startup` runs every protected profile from a Scheduled Task without the setup window. Failed profiles restart with backoff independently; `--uninstall-service` and `--unprotect-unlock` undo it.
