@@ -1078,3 +1078,14 @@ Resolved: the Trusted Publisher entry was recreated with `npm publish` allowed (
 ### Observed re-rendered view fix (2026-12-09)
 
 Chat hosts replay the stored `open_app_view` result when they re-render a view, so the frame presented the already-redeemed grant and showed an empty 403. Red-first `test/app-gateway.test.ts`; then a live app session bound to the same app host and bridge continues to the app (302, no new cookie), otherwise a static script-free expiry page (403, `default-src 'none'`). Live after the host restart: a fresh view in Claude web and in ChatGPT, then a full chat reload, re-requested the spent grant, got 302 and rendered the canvas with SSE connected. App sessions live in host memory: a host restart ends them, so views opened before it show the expiry page until the assistant opens the view again.
+
+## Connector grant lifetime design (0.3.3)
+
+Observed failure: every connector enrollment carried a fixed 24-hour delegated grant (`grantExpiresAt = enrollment + 24h`) and renewal never extended it, so a published bridge went 503 one day after enrollment (live on 2026-12-09 04:21 KST; the connector exhausted its bounded recovery and frpc stopped).
+
+Design:
+- Host setting `identity.connectorGrantDays`, integer 0–3650, default 90. A new enrollment's grant ends at enrollment time plus that many days; `0` stores no end (`grantExpiresAt: null`) and renewal continues until the enrollment is revoked, the bridge is deleted or its registration changes.
+- Renewal keeps issuing short credentials (token lifetime, capped at the grant end when there is one). Changing the setting affects new enrollments and extensions, never silently rewrites stored grants.
+- Owner extension: `POST /owner/enrollments/<id>/extend {version:1}` (owner session, same-origin, bridge-scoped manage permission) sets the grant end to now plus the current setting, or no end when it is 0. Only `registered` enrollments of a still-matching bridge can be extended; revoked, failed or unknown ones refuse. Extending an expired grant is allowed: the stopped connector recovers on its next start without a new enrollment, and local endpoint approval is untouched.
+- The owner console shows each enrollment's access end (or "no limit"), marks ends within 7 days or already past, and offers Extend.
+- Compatibility: the connector parses the renewal receipt strictly, so the receipt is unchanged; the grant end is shown only in the owner console. Stored enrollments keep their numeric grant end; `null` is accepted only from this version on.

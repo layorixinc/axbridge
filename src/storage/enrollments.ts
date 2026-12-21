@@ -38,7 +38,7 @@ export function createEnrollmentRepository(db: Database, catalog: CredentialCata
     const value = CredentialDefinitionSchema.parse(input);
     if (value.use !== 'connector' || value.capabilities.length !== 1 || value.capabilities[0] !== 'connector:connect'
       || value.bridgeIds.length !== 1 || value.bridgeIds[0] !== op.bridgeId || credentialPrincipalId(value.owner) !== credentialPrincipalId(op.owner)
-      || value.expiresAt > op.grantExpiresAt || !op.client || value.issuer !== op.client.issuer) throw new EnrollmentError(409, 'invalid_enrollment_policy', op.operationId);
+      || (op.grantExpiresAt !== null && value.expiresAt > op.grantExpiresAt) || !op.client || value.issuer !== op.client.issuer) throw new EnrollmentError(409, 'invalid_enrollment_policy', op.operationId);
     return value;
   }
   return {
@@ -88,7 +88,7 @@ export function createEnrollmentRepository(db: Database, catalog: CredentialCata
     },
     rotate(id, input, tokenIat, now) {
       return db.transaction(() => { const op = required(id);
-        if (op.state !== 'registered' || op.grantExpiresAt <= now || !op.definition) throw new EnrollmentError(403, 'connector_grant_inactive', id);
+        if (op.state !== 'registered' || (op.grantExpiresAt !== null && op.grantExpiresAt <= now) || !op.definition) throw new EnrollmentError(403, 'connector_grant_inactive', id);
         const previous = catalog.get(op.definition.credentialId), value = definition(op, input);
         if (!previous || previous.revokedAt !== null || value.subject !== previous.subject || value.audience !== previous.audience || tokenIat < op.tokenIat)
           throw new EnrollmentError(403, 'connector_grant_revoked_or_stale', id);
@@ -104,6 +104,12 @@ export function createEnrollmentRepository(db: Database, catalog: CredentialCata
           if (existing.expiresAt + RETIRE_GRACE_MS <= now) { catalog.revoke(retired); stale.push(retired); } else keep.push(retired);
         }
         op.retiringCredentialIds = [...keep, previous.credentialId].slice(-4); op.definition = value; op.tokenIat = tokenIat; persist(op); return { record, previousId: stale[0] ?? null };
+      }).immediate();
+    },
+    extend(id, grantExpiresAt) {
+      return db.transaction(() => { const op = required(id);
+        if (op.state !== 'registered' || !op.definition) throw new EnrollmentError(409, 'enrollment_not_registered', id);
+        op.grantExpiresAt = grantExpiresAt === null ? null : z.number().int().positive().parse(grantExpiresAt); persist(op); return op;
       }).immediate();
     },
     revoke(id) {

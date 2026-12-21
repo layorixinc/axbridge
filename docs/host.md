@@ -73,6 +73,6 @@ Open `https://<your host origin>/owner`, sign in with the owner email and passwo
 - create and delete bridges (**New bridge**, **Delete**) without restarting;
 - **Publish** / **Unpublish** a bridge;
 - **Issue token** – a one-use enrollment token for a connector (default 10 minutes);
-- see connector readiness, revoke enrollments, create members, and revoke Claude/ChatGPT access.
+- see connector readiness and how long each connector's access lasts, **Extend access**, revoke enrollments, create members, and revoke Claude/ChatGPT access.
 
 Deleting a bridge revokes its enrollment and member access and retires the name permanently.

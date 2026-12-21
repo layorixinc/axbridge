@@ -81,9 +81,20 @@ test('browser management enforces owner session, origin, durable CAS and secret-
     const text = await snapshot.text(), parsed = JSON.parse(text);
     expect(parsed.bridges[0].view.connection).toBe('waiting');
     expect(parsed.bridges[0].enrollments[0]).toMatchObject({ operationId: invitation.operationId, state: 'issued' });
+    expect(parsed.bridges[0].enrollments[0].grantExpiresAt).toBeGreaterThan(Date.now());
     for (const secret of [invitation.enrollmentToken, 'clientSecret', 'tokenHash', 'bundleRef', 'access_token']) expect(text).not.toContain(secret);
     const status = await fetch(origin + '/owner/enrollments/' + invitation.operationId, { headers: { cookie } }); expect(status.status).toBe(200);
+    // Extend: only a registered enrollment, exact body, then the grant end moves forward.
+    const notYet = await post('/owner/enrollments/' + invitation.operationId + '/extend', { version: 1 });
+    expect(notYet.status).toBe(409); expect(await notYet.json()).toMatchObject({ code: 'enrollment_not_registered' });
+    await enrollment.redeem(invitation.enrollmentToken);
+    catalog.enrollments.extend(invitation.operationId, Date.now() - 1);
+    expect((await post('/owner/enrollments/' + invitation.operationId + '/extend', { version: 1, days: 9999 })).status).toBe(400);
+    const extended = await post('/owner/enrollments/' + invitation.operationId + '/extend', { version: 1 });
+    expect(extended.status).toBe(200);
+    expect((await extended.json() as { grantExpiresAt: number }).grantExpiresAt).toBeGreaterThan(Date.now() + 80 * 86_400_000);
     expect((await post('/owner/enrollments/' + invitation.operationId + '/revoke', { version: 1 })).status).toBe(200);
+    expect((await post('/owner/enrollments/' + invitation.operationId + '/extend', { version: 1 })).status).toBe(409);
     expect(catalog.enrollments.get(invitation.operationId)?.state).toBe('revoked');
     expect(catalog.enrollments.get(invitation.operationId)?.issuerCleanup).toBe('deleted');
     await expect(enrollment.redeem(invitation.enrollmentToken)).rejects.toMatchObject({ status: 409 });

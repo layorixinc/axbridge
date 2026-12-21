@@ -45,7 +45,7 @@ try {
  for (const name of ['frps.exe', 'frpc.exe', 'LICENSE']) await writePrivate(join(assets, name), await readFile(join(resolve(values['frp-dir']), name)));
  const asset = async (name: 'frpc' | 'frps') => ({ path: join(assets, name + '.exe'), noticesPath: join(assets, 'LICENSE'), sha256: new Bun.CryptoHasher('sha256').update(await readFile(join(assets, name + '.exe'))).digest('hex') });
  const config: HostLaunchConfig = { role: 'host', stateDirectory: join(root, 'host'), development: true, publicOrigin: origin, listenPort: port, controlPort,
-  forwardPorts: forwards, ownerBridgeIds: ['alpha','beta'], maxBridges: 32, identity: { ownerEmail: 'guided-proof@axbridge.invalid', connectorTtlSeconds: 120, agentTtlSeconds: 120 },
+  forwardPorts: forwards, ownerBridgeIds: ['alpha','beta'], maxBridges: 32, identity: { ownerEmail: 'guided-proof@axbridge.invalid', connectorTtlSeconds: 120, agentTtlSeconds: 120, connectorGrantDays: 90 },
   limits: { maxConcurrent: 8, maxBodyBytes: 65536, maxDurationMs: 120000 }, asset: await asset('frps') };
  await launchHost(config, { passphrase: secrets.passphrase, confirmPassphrase: secrets.passphrase, ownerPassword: secrets.ownerPassword }, true, controller.signal);
  host = launchHost(config, { passphrase: secrets.passphrase }, false, controller.signal); void host.catch(() => controller.abort());

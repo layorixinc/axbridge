@@ -14,7 +14,9 @@ const seedShape = {
   connectorId: z.string().min(1).max(128), bridgeRevision: z.number().int().positive(),
   owner: z.object({ issuer: z.string().refine(isCredentialIssuer), subject: z.string().min(1).max(512) }).strict(),
   creatorCredentialId: z.string().min(1).max(256), creatorExpiresAt: z.number().int().positive(),
-  expiresAt: z.number().int().positive(), grantExpiresAt: z.number().int().positive(), credentialId: z.string().min(1).max(256),
+  expiresAt: z.number().int().positive(),
+  /** End of the delegated connector grant; null means no end (until revoked). */
+  grantExpiresAt: z.number().int().positive().nullable(), credentialId: z.string().min(1).max(256),
   bundleRef: z.string().min(1).max(256),
 };
 export const EnrollmentSeedSchema = z.object(seedShape).strict();
@@ -46,6 +48,8 @@ export interface EnrollmentRepository {
   redeem(token: string, now: number): CredentialRecord;
   /** Registers the successor and revokes only the retiring predecessor from the previous rotation; previousId names that revoked credential. */
   rotate(operationId: string, definition: CredentialDefinition, tokenIat: number, now: number): { record: CredentialRecord; previousId: string | null };
+  /** Sets a registered enrollment's grant end (null: no end); refuses any other state. */
+  extend(operationId: string, grantExpiresAt: number | null): EnrollmentOperation;
   revoke(operationId: string): EnrollmentOperation;
   cleaned(operationId: string): void;
 }

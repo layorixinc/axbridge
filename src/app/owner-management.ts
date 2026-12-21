@@ -78,6 +78,11 @@ export function createOwnerManagement(options: {
           const parsed = z.object({ version: z.literal(1), requestId: z.uuid(), bridgeId: z.string(), ttlSeconds: z.number().int().min(1).max(600) }).strict().parse(body);
           return json(await options.enrollment.invite(authorization, { requestId: parsed.requestId, bridgeId: parsed.bridgeId, ttlSeconds: parsed.ttlSeconds }), 201);
         }
+        const extend = /^\/owner\/enrollments\/([a-f0-9-]{36})\/extend$/.exec(path);
+        if (extend) {
+          z.object({ version: z.literal(1) }).strict().parse(body);
+          return json(await options.enrollment.extend(authorization, z.uuid().parse(extend[1])));
+        }
         const revoke = /^\/owner\/enrollments\/([a-f0-9-]{36})\/revoke$/.exec(path);
         if (revoke) {
           z.object({ version: z.literal(1) }).strict().parse(body);

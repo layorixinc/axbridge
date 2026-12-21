@@ -21,7 +21,7 @@ export function buildHostConfig(input: HostAnswers, home: string) {
   const forwardPorts = Array.from({ length: Math.max(10, bridgeIds.length) * 3 }, (_, index) => 17001 + index);
   return HostLaunchConfigSchema.parse({ role: 'host', stateDirectory: join(home, 'host-state'), development: false,
     publicOrigin: publicOrigin.replace(/\/$/, ''), listenPort: 18080, controlPort: 17000, forwardPorts, ownerBridgeIds: bridgeIds, maxBridges: 32,
-    identity: { ownerEmail: ownerEmail.toLowerCase(), connectorTtlSeconds: 600, agentTtlSeconds: 600 }, ...(appHostSuffix ? { appHostSuffix } : {}),
+    identity: { ownerEmail: ownerEmail.toLowerCase(), connectorTtlSeconds: 600, agentTtlSeconds: 600, connectorGrantDays: 90 }, ...(appHostSuffix ? { appHostSuffix } : {}),
     limits: { maxConcurrent: 16, maxBodyBytes: 1_048_576, maxDurationMs: 120_000 } });
 }
 

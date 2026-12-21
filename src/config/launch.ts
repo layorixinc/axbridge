@@ -20,7 +20,9 @@ const host = z.object({ ...base, role: z.literal('host'), publicOrigin: endpoint
   /** Zone whose <bridge>.<suffix> hostnames serve each published app's own web UI (routed to listenPort); absent means MCP only. */
   appHostSuffix: z.string().max(253).refine(isAppHostSuffix).optional(),
   identity: z.object({ ownerEmail: z.email().max(254).toLowerCase(), connectorTtlSeconds: z.number().int().min(15).max(600).default(120),
-    agentTtlSeconds: z.number().int().min(15).max(600).default(600) }).strict(),
+    agentTtlSeconds: z.number().int().min(15).max(600).default(600),
+    /** Connector grant length in days for new enrollments and owner extensions; 0 means no end. */
+    connectorGrantDays: z.number().int().min(0).max(3650).default(90) }).strict(),
 }).strict();
 /** Host shape and host-only consistency rules without the source/standalone asset rule (used when generating a configuration). */
 export const HostLaunchConfigSchema = host.superRefine((value, ctx) => {

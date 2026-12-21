@@ -13,10 +13,16 @@ const inviteSchema = z.object({ requestId: z.uuid(), bridgeId: z.string(), ttlSe
 export function createEnrollmentService(options: {
   catalog: CredentialCatalog; enrollments: EnrollmentRepository; authority: CredentialAuthority;
   bridges: BridgeCatalog; vault: SecretStore; issuer: ConnectorIssuer; maxPending?: number;
+  /** Delegated grant length for new enrollments and extensions; 0 means no end. Default 90. */
+  connectorGrantDays?: number;
 }) {
   const { catalog, enrollments, authority, bridges, vault, issuer } = options;
   const maximum = options.maxPending ?? 4;
   if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 32) throw new TypeError('Invalid enrollment concurrency');
+  const grantDays = options.connectorGrantDays ?? 90;
+  if (!Number.isSafeInteger(grantDays) || grantDays < 0 || grantDays > 3650) throw new TypeError('Invalid connector grant days');
+  const grantEnd = (now: number) => grantDays === 0 ? null : now + grantDays * 86_400_000;
+  const capped = (grant: number | null, tokenExpiresAt: number) => grant === null ? tokenExpiresAt : Math.min(grant, tokenExpiresAt);
   let pending = 0;
   function bridge(op: Pick<EnrollmentOperation, 'bridgeId' | 'connectorId' | 'bridgeRevision' | 'owner'>, exact: boolean) {
     const current = bridges.get(op.bridgeId);
@@ -72,7 +78,7 @@ export function createEnrollmentService(options: {
       const operation = enrollments.begin({ operationId: request.requestId, tokenHash: enrollmentHash(enrollmentToken),
         bridgeId: request.bridgeId, connectorId: permission.current.connectorId, bridgeRevision: permission.current.revision,
         owner: permission.owner, creatorCredentialId: permission.lease.credentialId, creatorExpiresAt: permission.lease.expiresAt,
-        expiresAt: Math.min(now + request.ttlSeconds * 1000, permission.lease.expiresAt), grantExpiresAt: now + 86400000,
+        expiresAt: Math.min(now + request.ttlSeconds * 1000, permission.lease.expiresAt), grantExpiresAt: grantEnd(now),
         credentialId: crypto.randomUUID(), bundleRef: `enrollment-bundle:${request.requestId}` }, now);
       pending++;
       try {
@@ -80,7 +86,7 @@ export function createEnrollmentService(options: {
         const verified = proof(await authority.inspectIssuerToken('connector', issued.accessToken));
         if (verified.client_id !== issued.clientId || issued.issuer !== issuer.issuer || issued.resource !== issuer.resource) throw new EnrollmentError(502, 'issuer_client_mismatch', operation.operationId);
         creator(operation);
-        const expiresAt = Math.min(operation.grantExpiresAt, verified.exp * 1000);
+        const expiresAt = capped(operation.grantExpiresAt, verified.exp * 1000);
         const definition: CredentialDefinition = { credentialId: operation.credentialId, issuer: verified.iss, subject: verified.sub, tokenId: verified.jti,
           owner: operation.owner, use: 'connector', audience: verified.aud, capabilities: ['connector:connect'], bridgeIds: [operation.bridgeId], expiresAt };
         const bundle = ConnectorCredentialSchema.parse({ version: 1, credentialId: operation.credentialId, accessToken: issued.accessToken,
@@ -115,12 +121,21 @@ export function createEnrollmentService(options: {
       const permission = await manage(authorization, bridgeId);
       return enrollments.recent(bridgeId).filter(op => credentialPrincipalId(op.owner) === permission.lease.principal.id)
         .map(op => ({ version: 1 as const, operationId: op.operationId, bridgeId: op.bridgeId, connectorId: op.connectorId,
-          state: op.state, expiresAt: op.expiresAt, issuerCleanup: op.issuerCleanup }));
+          state: op.state, expiresAt: op.expiresAt, grantExpiresAt: op.grantExpiresAt, issuerCleanup: op.issuerCleanup }));
     },
     async status(authorization: string, id: string) {
       const op = enrollments.get(id); if (!op) throw new EnrollmentError(404, 'enrollment_not_found');
       await manage(authorization, op.bridgeId);
-      return { version: 1 as const, operationId: id, bridgeId: op.bridgeId, connectorId: op.connectorId, state: op.state, expiresAt: op.expiresAt, issuerCleanup: op.issuerCleanup };
+      return { version: 1 as const, operationId: id, bridgeId: op.bridgeId, connectorId: op.connectorId, state: op.state, expiresAt: op.expiresAt, grantExpiresAt: op.grantExpiresAt, issuerCleanup: op.issuerCleanup };
+    },
+    /** Owner-only: a registered enrollment's grant ends at now plus the configured days (no end when 0); expired grants may be extended. */
+    async extend(authorization: string, id: string) {
+      const op = enrollments.get(id); if (!op) throw new EnrollmentError(404, 'enrollment_not_found');
+      await manage(authorization, op.bridgeId);
+      if (op.state !== 'registered') throw new EnrollmentError(409, 'enrollment_not_registered', id);
+      bridge(op, false);
+      const extended = enrollments.extend(id, grantEnd(Date.now()));
+      return { version: 1 as const, operationId: id, grantExpiresAt: extended.grantExpiresAt };
     },
     async revoke(authorization: string, id: string) {
       const op = enrollments.get(id); if (!op) throw new EnrollmentError(404, 'enrollment_not_found');
@@ -155,7 +170,7 @@ export function createEnrollmentService(options: {
       if (!op || op.state !== 'registered' || !op.definition) throw new EnrollmentError(403, 'connector_registration_inactive');
       bridge(op, false);
       const result = enrollments.rotate(op.operationId, { ...op.definition, credentialId: crypto.randomUUID(), tokenId: verified.jti,
-        subject: verified.sub, expiresAt: Math.min(op.grantExpiresAt, verified.exp * 1000) }, verified.iat, Date.now());
+        subject: verified.sub, expiresAt: capped(op.grantExpiresAt, verified.exp * 1000) }, verified.iat, Date.now());
       if (result.previousId) authority.revoke(result.previousId);
       return { version: 1 as const, credentialId: result.record.credentialId, expiresAt: result.record.expiresAt, connection: 'registered' as const };
     },

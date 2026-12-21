@@ -4,6 +4,9 @@ All notable changes to `@layorixinc/axbridge`. Versions are published to npm fro
 
 ## Unreleased
 
+- Connector access no longer ends after a fixed 24 hours (bridges went 503 one day after enrollment). New host setting `identity.connectorGrantDays`: default 90 days, `0` for no end until revoked.
+- Owner console shows **Connector access until** for each enrollment, marks the last 7 days, and **Extend access** restarts the period; it also revives a connector whose access already ended, without re-enrolling.
+
 ## 0.3.2 — 2026-12-09
 
 - In-chat app views survive a chat reload. Claude and ChatGPT replay the stored `open_app_view` result when they re-render a view; a still-valid app session in that chat now continues to the app instead of showing a blank frame. Without one, the frame explains that the link expired and asks to open the view again.

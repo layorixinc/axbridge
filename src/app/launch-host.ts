@@ -70,7 +70,7 @@ export async function launchHost(config: HostLaunchConfig, secrets: SecretPacket
     const publication = createPublicationService({ bridges: hosts.bridges, operations: hosts.publications, bindings: native.bindings, credentials: authority }); resources.push(() => publication.close());
     const management = createPublicationServer({ service: publication, publicOrigin: config.publicOrigin, allowLoopbackHttp: config.development }); resources.push(() => management.close());
     const enrollmentService = createEnrollmentService({ catalog: credentials, enrollments: credentials.enrollments,
-      authority, bridges: hosts.bridges, vault, issuer: embedded.identity.connectors });
+      authority, bridges: hosts.bridges, vault, issuer: embedded.identity.connectors, connectorGrantDays: config.identity.connectorGrantDays });
     const enrollment = createEnrollmentServer({ service: enrollmentService, publicOrigin: config.publicOrigin, allowLoopbackHttp: config.development }); resources.push(() => enrollment.close());
     ownerManagement = createOwnerManagement({ publicOrigin: config.publicOrigin, bridgeIds: () => hosts.bridges.list(policy.ownerPrincipal).map(bridge => bridge.id),
       hostedResource: embedded.hostedResource, publication, enrollment: enrollmentService, issue: policy.management, ...(config.appHostSuffix ? { appHostSuffix: config.appHostSuffix } : {}) });

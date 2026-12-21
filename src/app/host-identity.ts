@@ -215,7 +215,7 @@ export function startHostIdentityServer(options: {
           if (!options.ready()) return json({ code: 'host_starting' }, 503);
           return await options.identity.isOwnerSession(request.headers) ? authHtml(managementPage()) : Response.redirect(options.publicOrigin + '/auth/login', 303);
         }
-        if (/^\/owner\/(?:bridges(?:\/[a-z0-9-]{1,63}\/(?:publication|delete))?|(?:operations|requests)\/[a-f0-9-]{36}|enrollments(?:\/[a-f0-9-]{36}(?:\/revoke)?)?)$/.test(path)) {
+        if (/^\/owner\/(?:bridges(?:\/[a-z0-9-]{1,63}\/(?:publication|delete))?|(?:operations|requests)\/[a-f0-9-]{36}|enrollments(?:\/[a-f0-9-]{36}(?:\/(?:revoke|extend))?)?)$/.test(path)) {
           const management = options.management?.();
           if (!options.ready() || !management) return json({ code: 'host_starting' }, 503);
           return await management(canonical);

@@ -30,6 +30,7 @@ Status is visible per profile in the wizard (`ready · generation N`, `reconnect
 | Pause one agent | Revoke that client on `/auth/access` |
 | Pause a member | Revoke the member on `/owner` |
 | Stop a bridge entirely | **Unpublish** on `/owner` (in-flight calls end; connector sees `authorization_denied`) |
+| Keep a connector running | Connector access lasts `identity.connectorGrantDays` (default 90 days, `0` = no end). The console shows **Connector access until** and marks the last 7 days; **Extend access** restarts the period without touching the app PC. If it already ended, extend, then start the profile again |
 | Replace the connector | Revoke the enrollment on `/owner`, issue a new token, enroll again |
 | Remove the connector profile | Revoke on the host first, then **Remove local profile** in the wizard |
 | Delete a bridge | **Delete** on `/owner`; revokes everything and retires the name |

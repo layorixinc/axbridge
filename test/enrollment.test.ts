@@ -18,7 +18,7 @@ const keys = await generateKeyPair('RS256');
 const jwk = { ...await exportJWK(keys.publicKey), alg: 'RS256', kid: 'enrollment-test' };
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
-async function fixture(options: { gate?: Promise<void>; fail?: boolean } = {}) {
+async function fixture(options: { gate?: Promise<void>; fail?: boolean; grantDays?: number } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'axbridge-enrollment-test-')); cleanup.push(() => rm(root, { recursive: true, force: true }));
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ keys: [jwk] }) }); cleanup.push(async () => { await server.stop(true); });
   const issuer = `http://127.0.0.1:${server.port}`, resource = 'https://connector.axbridge.invalid';
@@ -53,7 +53,7 @@ async function fixture(options: { gate?: Promise<void>; fail?: boolean } = {}) {
   let revision = 1;
   const bridges = { get: (id: string) => ['alpha', 'beta'].includes(id) ? { id, ownerId: credentialPrincipalId(id === 'alpha' ? owner : { ...owner, subject: 'other' }),
     connectorId: `connector-${id}`, revision, desiredState: 'unpublished' as const } : null };
-  const service = createEnrollmentService({ catalog, enrollments: catalog.enrollments, authority, bridges, vault, issuer: provider });
+  const service = createEnrollmentService({ catalog, enrollments: catalog.enrollments, authority, bridges, vault, issuer: provider, ...(options.grantDays === undefined ? {} : { connectorGrantDays: options.grantDays }) });
   const invite = (bridgeId = 'alpha', ttlSeconds = 60) => service.invite(authorization, { requestId: crypto.randomUUID(), bridgeId, ttlSeconds });
   return { root, path, catalog, authority, issuer, resource, service, provider, authorization, invite, mint, owner, vault, secrets,
     provisioned, issued: () => issued, removed: () => removed, changeRevision: () => { revision++; } };
@@ -145,6 +145,60 @@ test('renewal retires predecessors for the drain grace instead of revoking them;
   expect(await f.authority.verify({ use: 'connector', token: fresh })).toBeNull();
   expect(await f.authority.verify({ use: 'connector', token: second })).toBeNull();
   await expect(f.service.renew(`Bearer ${await f.mint(crypto.randomUUID(), bundle.clientId)}`)).rejects.toMatchObject({ status: 403 });
+});
+
+const DAY = 86_400_000;
+
+test('the grant lasts the configured days, 0 means no end, and renewal keeps working past one day', async () => {
+  const f = await fixture({ grantDays: 90 }), invitation = await f.invite(), started = Date.now();
+  const bundle = parseConnectorCredential((await f.service.redeem(invitation.enrollmentToken)).credential);
+  const op = f.catalog.enrollments.get(invitation.operationId)!;
+  expect(op.grantExpiresAt).toBeGreaterThanOrEqual(started + 90 * DAY - 5000); expect(op.grantExpiresAt).toBeLessThanOrEqual(Date.now() + 90 * DAY);
+  // The old fixed 24-hour end is gone: a grant that already ran one day still renews.
+  f.catalog.enrollments.extend(invitation.operationId, Date.now() + 89 * DAY);
+  const renewed = await f.service.renew(`Bearer ${await f.mint(crypto.randomUUID(), bundle.clientId)}`);
+  expect(renewed.expiresAt).toBeGreaterThan(Date.now());
+  const unlimited = await fixture({ grantDays: 0 }), open = await unlimited.invite();
+  const openBundle = parseConnectorCredential((await unlimited.service.redeem(open.enrollmentToken)).credential);
+  expect(unlimited.catalog.enrollments.get(open.operationId)!.grantExpiresAt).toBeNull();
+  expect((await unlimited.service.renew(`Bearer ${await unlimited.mint(crypto.randomUUID(), openBundle.clientId)}`)).expiresAt).toBeGreaterThan(Date.now());
+  expect((await unlimited.service.recent(unlimited.authorization, 'alpha'))[0]).toMatchObject({ operationId: open.operationId, grantExpiresAt: null });
+  // Revocation still ends an unlimited grant.
+  await unlimited.service.revoke(unlimited.authorization, open.operationId);
+  await expect(unlimited.service.renew(`Bearer ${await unlimited.mint(crypto.randomUUID(), openBundle.clientId)}`)).rejects.toMatchObject({ status: 403 });
+});
+
+test('an expired grant refuses renewal until the owner extends it; only registered enrollments of the owner can be extended', async () => {
+  const f = await fixture({ grantDays: 30 }), invitation = await f.invite();
+  const bundle = parseConnectorCredential((await f.service.redeem(invitation.enrollmentToken)).credential);
+  f.catalog.enrollments.extend(invitation.operationId, Date.now() - 1);
+  await expect(f.service.renew(`Bearer ${await f.mint(crypto.randomUUID(), bundle.clientId)}`)).rejects.toMatchObject({ status: 403 });
+  const extended = await f.service.extend(f.authorization, invitation.operationId), now = Date.now();
+  expect(extended).toMatchObject({ version: 1, operationId: invitation.operationId });
+  expect(extended.grantExpiresAt).toBeGreaterThan(now + 29 * DAY);
+  expect((await f.service.renew(`Bearer ${await f.mint(crypto.randomUUID(), bundle.clientId)}`)).expiresAt).toBeGreaterThan(now);
+  expect((await f.service.recent(f.authorization, 'alpha'))[0]!.grantExpiresAt).toBe(extended.grantExpiresAt);
+  await expect(f.service.extend('Bearer invalid', invitation.operationId)).rejects.toMatchObject({ status: 401 });
+  await expect(f.service.extend(f.authorization, crypto.randomUUID())).rejects.toMatchObject({ status: 404 });
+  // One open enrollment per bridge: check an unredeemed invitation on a separate host.
+  const other = await fixture({ grantDays: 30 }), pending = await other.invite();
+  await expect(other.service.extend(other.authorization, pending.operationId)).rejects.toMatchObject({ status: 409, code: 'enrollment_not_registered' });
+  await f.service.revoke(f.authorization, invitation.operationId);
+  await expect(f.service.extend(f.authorization, invitation.operationId)).rejects.toMatchObject({ status: 409, code: 'enrollment_not_registered' });
+  // An extension never revives a revoked enrollment.
+  await expect(f.service.renew(`Bearer ${await f.mint(crypto.randomUUID(), bundle.clientId)}`)).rejects.toMatchObject({ status: 403 });
+});
+
+test('the grant setting accepts 0..3650 whole days and defaults to 90', async () => {
+  const { LaunchConfigSchema } = await import('../src/config/launch');
+  const base = { role: 'host', stateDirectory: 'C:/s', publicOrigin: 'https://agxbridge.ai', listenPort: 18080, controlPort: 17000,
+    forwardPorts: [17001, 17002, 17003], limits: { maxConcurrent: 8, maxBodyBytes: 65536, maxDurationMs: 30000 }, identity: { ownerEmail: 'owner@example.com' } };
+  const parsed = (identity: Record<string, unknown>) => LaunchConfigSchema.safeParse({ ...base, identity: { ...base.identity, ...identity } });
+  const value = parsed({});
+  expect(value.success && value.data.role === 'host' ? value.data.identity.connectorGrantDays : null).toBe(90);
+  expect(parsed({ connectorGrantDays: 0 }).success).toBe(true);
+  expect(parsed({ connectorGrantDays: 3650 }).success).toBe(true);
+  for (const bad of [-1, 3651, 1.5, '90']) expect(parsed({ connectorGrantDays: bad }).success).toBe(false);
 });
 
 test('missing local consent makes no request; local persistence failure reports remote abandonment', async () => {
