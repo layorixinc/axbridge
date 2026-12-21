@@ -100,7 +100,7 @@ Foreground and service modes share one state directory and exclude each other: a
 
 ### API keys
 
-Owner-issued bearer keys (`axk_<id>.<secret>`) for clients that cannot run OAuth. Created, listed and revoked on `/auth/access` (owner session, same origin) or via `POST/GET /owner/api-keys` and `POST /owner/api-keys/revoke`. A key is a `bridge:access` agent credential in the credential catalog (issuer `<origin>/keys`, bridge scope explicit or `*`, expiry ≤ 365 days) with its SHA-256 beside it (schema v5); the authority authenticates `axk_` bearers in constant time before any JWT path, and revocation ends live leases through the same mechanism as OAuth grants. The secret is returned once and never logged.
+Owner-issued bearer keys (`axk_<id>.<secret>`) for clients that cannot run OAuth. Created, listed and revoked on `/auth/access` (owner session, same origin) or via `POST/GET /owner/api-keys` and `POST /owner/api-keys/revoke`. A key is a `bridge:access` agent credential in the credential catalog (issuer `<origin>/keys`, bridge scope explicit or `*`, expiry ≤ 365 days, or none when `ttlDays` is 0: stored as the maximum Date and reported as `expiresAt: null`) with its SHA-256 beside it (schema v5); the authority authenticates `axk_` bearers in constant time before any JWT path, and revocation ends live leases through the same mechanism as OAuth grants. The secret is returned once and never logged.
 
 ### Tool manifests (replaces the axcanvas adapter)
 

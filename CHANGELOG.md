@@ -4,6 +4,7 @@ All notable changes to `@layorixinc/axbridge`. Versions are published to npm fro
 
 ## Unreleased
 
+- API keys can be created without expiry: **Expires in** `0` (or `ttlDays: 0`) means never; the access page shows "never" and revocation still ends the key immediately.
 - Connector service mode on Windows: `setup --protect-unlock --profile <name>` stores a profile passphrase machine-bound, and `setup --install-service logon|startup` runs every protected profile from a Scheduled Task without the setup window. Failed profiles restart with backoff independently; `--uninstall-service` and `--unprotect-unlock` undo it.
 
 ## 0.3.3 — 2026-12-21

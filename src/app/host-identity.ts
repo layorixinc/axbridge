@@ -157,7 +157,7 @@ export async function createHostTokenPolicy(identity: OwnerPolicyIdentity, autho
     async issueApiKey(headers: Headers, input: { name: string; bridgeIds: readonly string[]; ttlDays: number }) {
       if (!await identity.isOwnerSession(headers)) return null;
       if (!input.bridgeIds.every(id => id === '*' || reviewedBridge(id))) throw new IdentityGrantError('owner_grant_policy_changed');
-      return catalog.apiKeys.issue({ name: input.name, owner, bridgeIds: [...input.bridgeIds], ttlMs: input.ttlDays * 86_400_000 });
+      return catalog.apiKeys.issue({ name: input.name, owner, bridgeIds: [...input.bridgeIds], ttlMs: input.ttlDays === 0 ? null : input.ttlDays * 86_400_000 });
     },
     async apiKeys(headers: Headers) {
       if (!await identity.isOwnerSession(headers)) return null;
@@ -284,7 +284,7 @@ export function startHostIdentityServer(options: {
           if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) return json({ code: 'json_required' }, 415);
           const raw = await request.json();
           if (path === '/owner/api-keys') {
-            const body = z.object({ name: z.string().trim().min(1).max(64), bridgeIds: z.array(z.string().refine(value => value === '*' || isBridgeId(value))).min(1).max(128), ttlDays: z.number().int().min(1).max(365).default(90) }).strict().safeParse(raw);
+            const body = z.object({ name: z.string().trim().min(1).max(64), bridgeIds: z.array(z.string().refine(value => value === '*' || isBridgeId(value))).min(1).max(128), ttlDays: z.number().int().min(0).max(365).default(90) }).strict().safeParse(raw);
             if (!body.success) return json({ code: 'invalid_owner_request' }, 400);
             const result = await options.policy.issueApiKey(request.headers, body.data);
             return result ? json({ version: 1, ...result }) : json({ code: 'owner_session_required' }, 401);

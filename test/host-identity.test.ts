@@ -55,6 +55,10 @@ test('real owner login creates only reviewed bridge grants and logout stops new 
     response = await keyRequest({ cookie, origin: publicOrigin }, '{"name":"inspector","bridgeIds":["*"],"ttlDays":30}'); expect(response.status).toBe(200);
     const issuedKey = await response.json() as { keyId: string; secret: string; expiresAt: number };
     expect(issuedKey.secret).toMatch(/^axk_/); expect(issuedKey.expiresAt - Date.now()).toBeGreaterThan(29 * 86_400_000);
+    response = await keyRequest({ cookie, origin: publicOrigin }, '{"name":"bad","bridgeIds":["*"],"ttlDays":-1}'); expect(response.status).toBe(400); await response.body?.cancel();
+    response = await keyRequest({ cookie, origin: publicOrigin }, '{"name":"forever","bridgeIds":["*"],"ttlDays":0}'); expect(response.status).toBe(200);
+    const foreverKey = await response.json() as { secret: string; expiresAt: number | null }; expect(foreverKey.expiresAt).toBeNull();
+    expect(await authority.verify({ use: 'agent', authorization: `Bearer ${foreverKey.secret}` })).not.toBeNull();
     const keyLease = await authority.verify({ use: 'agent', authorization: `Bearer ${issuedKey.secret}` });
     expect(keyLease?.bridgeIds).toEqual(['alpha']); expect(keyLease?.capabilities).toEqual(['bridge:access']); expect(keyLease?.principal.id).toBe(policy.ownerPrincipal);
     const listing = await fetch(publicOrigin + '/owner/api-keys', { headers: { cookie } }); expect(listing.status).toBe(200);

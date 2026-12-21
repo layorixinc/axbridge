@@ -42,7 +42,7 @@ On `/auth/access`, **Revoke Claude access** / **Revoke OpenAI hosted MCP access*
 
 ## API keys
 
-For clients that cannot run OAuth — ChatGPT custom MCP with the **API key** login method, MCP Inspector, scripts — the owner creates an **API key** on `/auth/access` (name, bridge scope: one bridge or all of yours, expiry 1–365 days, default 90). The key is shown once as `axk_<id>.<secret>`; send it as `Authorization: Bearer axk_…` to the bridge URL. Keys carry `bridge:access` only (no management, no connector enrollment), are stored hashed, and **Revoke** on the same page ends active requests immediately. Members cannot create keys.
+For clients that cannot run OAuth — ChatGPT custom MCP with the **API key** login method, MCP Inspector, scripts — the owner creates an **API key** on `/auth/access` (name, bridge scope: one bridge or all of yours, expiry 1–365 days or 0 for never, default 90). A key without expiry stays valid until you revoke it, so revoke it as soon as a client no longer needs it. The key is shown once as `axk_<id>.<secret>`; send it as `Authorization: Bearer axk_…` to the bridge URL. Keys carry `bridge:access` only (no management, no connector enrollment), are stored hashed, and **Revoke** on the same page ends active requests immediately. Members cannot create keys.
 
 In Claude's connector dialog choose **로그인 방식: API 키**, paste the key, keep **Authorization: Bearer**. In ChatGPT's custom MCP form choose the API-key option and paste it.
 

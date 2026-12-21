@@ -57,3 +57,15 @@ test('an owner-issued API key verifies as an agent credential, honours scope and
   expect(() => f.store.apiKeys.issue({ name: '', owner: f.owner, bridgeIds: ['alpha'], ttlMs: 1000 })).toThrow();
   expect(() => f.store.apiKeys.issue({ name: 'x', owner: f.owner, bridgeIds: ['Not Valid'], ttlMs: 1000 })).toThrow();
 });
+
+test('a key issued without expiry reports no expiry, verifies, and still ends on revocation', async () => {
+  const f = await fixture();
+  const issued = f.store.apiKeys.issue({ name: 'forever', owner: f.owner, bridgeIds: ['alpha'], ttlMs: null });
+  expect(issued.expiresAt).toBeNull();
+  expect(f.store.apiKeys.list(credentialPrincipalId(f.owner))[0]!.expiresAt).toBeNull();
+  const lease = await f.authority.verify({ use: 'agent', authorization: 'Bearer ' + issued.secret });
+  expect(lease?.bridgeIds).toEqual(['alpha']);
+  f.store.apiKeys.revoke(credentialPrincipalId(f.owner), issued.keyId); f.authority.recheck();
+  expect(lease!.revoked.aborted).toBe(true);
+  expect(await f.authority.verify({ use: 'agent', authorization: 'Bearer ' + issued.secret })).toBeNull();
+});

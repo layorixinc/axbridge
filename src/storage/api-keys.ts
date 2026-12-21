@@ -5,19 +5,23 @@ import { isBridgeId } from '../bridge/model';
 import { credentialPrincipalId, type CredentialCatalog, type CredentialRecord } from '../identity/records';
 
 export const API_KEY_MAX_TTL_MS = 365 * 86_400_000;
+/** Stored expiry of a key issued without one: the latest instant a JS Date can hold. Reported to callers as null; revocation still ends it. */
+export const API_KEY_NO_EXPIRY = 8_640_000_000_000_000;
+const reportedExpiry = (expiresAt: number) => expiresAt === API_KEY_NO_EXPIRY ? null : expiresAt;
 const nameSchema = z.string().trim().min(1).max(64);
 const issueSchema = z.object({
   name: nameSchema, owner: z.object({ issuer: z.string(), subject: z.string() }).strict(),
   bridgeIds: z.array(z.string().refine(value => value === '*' || isBridgeId(value))).min(1).max(128),
-  ttlMs: z.number().int().positive().max(API_KEY_MAX_TTL_MS),
+  /** null issues a key without expiry. */
+  ttlMs: z.number().int().positive().max(API_KEY_MAX_TTL_MS).nullable(),
 }).strict();
 export interface ApiKeyMetadata {
   readonly keyId: string; readonly name: string; readonly bridgeIds: readonly string[];
-  readonly createdAt: number; readonly expiresAt: number; readonly lastUsedAt: number | null; readonly revokedAt: number | null;
+  readonly createdAt: number; readonly expiresAt: number | null; readonly lastUsedAt: number | null; readonly revokedAt: number | null;
 }
 export interface ApiKeyStore {
   /** Returns the only copy of the secret; it is hashed at rest and never readable again. */
-  issue(input: z.input<typeof issueSchema>): { keyId: string; secret: string; expiresAt: number };
+  issue(input: z.input<typeof issueSchema>): { keyId: string; secret: string; expiresAt: number | null };
   list(principalId: string): ApiKeyMetadata[];
   /** Owner-scoped: a principal can revoke only its own keys. */
   revoke(principalId: string, keyId: string): void;
@@ -40,19 +44,19 @@ export function createApiKeyStore(db: Database, catalog: CredentialCatalog, keyI
     issue(input) {
       guard();
       const value = issueSchema.parse(input), id = encode(randomBytes(12)), secretPart = encode(randomBytes(32)), secret = `axk_${id}.${secretPart}`;
-      const now = Date.now(), expiresAt = now + value.ttlMs, principalId = credentialPrincipalId(value.owner);
+      const now = Date.now(), expiresAt = value.ttlMs === null ? API_KEY_NO_EXPIRY : now + value.ttlMs, principalId = credentialPrincipalId(value.owner);
       db.transaction(() => {
         const record = catalog.register({ credentialId: 'apikey-' + id, issuer: keyIssuer, subject: value.owner.subject, tokenId: id, owner: value.owner,
           use: 'agent', audience: keyIssuer, capabilities: ['bridge:access'], bridgeIds: value.bridgeIds, expiresAt });
         insert.run(id, record.credentialId, principalId, value.name, digest(secret), now);
       }).immediate();
-      return { keyId: id, secret, expiresAt };
+      return { keyId: id, secret, expiresAt: reportedExpiry(expiresAt) };
     },
     list(principalId) {
       guard();
       return byPrincipal.all(z.string().min(1).parse(principalId)).flatMap(row => {
         const record = catalog.get(row.credentialId); if (!record) return [];
-        return [{ keyId: row.keyId, name: row.name, bridgeIds: record.bridgeIds, createdAt: row.createdAt, expiresAt: record.expiresAt, lastUsedAt: row.lastUsedAt, revokedAt: record.revokedAt }];
+        return [{ keyId: row.keyId, name: row.name, bridgeIds: record.bridgeIds, createdAt: row.createdAt, expiresAt: reportedExpiry(record.expiresAt), lastUsedAt: row.lastUsedAt, revokedAt: record.revokedAt }];
       });
     },
     revoke(principalId, id) {
